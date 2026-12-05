@@ -2,19 +2,25 @@ import { Router, Request, Response, NextFunction } from 'express';
 import DefaultGuideModel from '../models/Guide';
 import DefaultGameModel from '../models/Game';
 import DefaultInitService from '../services/InitService';
+import DefaultDatabase from '../database/database';
 import type { IGuideModel } from '../interfaces/IGuideModel';
 import type { IGameModel } from '../interfaces/IGameModel';
 import type { IInitService } from '../interfaces/IInitService';
+import type { IDatabase } from '../interfaces/IDatabase';
 
 export interface HealthRouterDeps {
   guideModel: IGuideModel;
   gameModel: IGameModel;
   initService: IInitService;
+  // Optional: enables the `corpus` block in /stats (chunk counts, indexing
+  // checkpoint, ANN vector count). Benchmarks stamp this into baselines so a
+  // comparison across different corpus states can be detected.
+  db?: IDatabase;
 }
 
 export function createHealthRouter(deps: HealthRouterDeps): Router {
   const router = Router();
-  const { guideModel, gameModel, initService } = deps;
+  const { guideModel, gameModel, initService, db } = deps;
 
   // GET /api/health - Basic health check
   router.get('/', (req: Request, res: Response, next: NextFunction) => {
@@ -79,6 +85,38 @@ export function createHealthRouter(deps: HealthRouterDeps): Router {
       const guideCount = guideModel.getTotalCount();
       const gameCount = gameModel.getTotalCount();
 
+      // Corpus snapshot for the RAG benchmarks: results are only comparable
+      // when these numbers match, so baselines stamp them and warn on drift.
+      let corpus: {
+        guides: number;
+        games: number;
+        chunks: number | null;
+        guides_indexed: number | null;
+        ann_vectors: number | null;
+      } | null = null;
+      if (db) {
+        const count = (sql: string): number | null => {
+          try {
+            return db.query<{ n: number }>(sql)[0]?.n ?? 0;
+          } catch {
+            return null;
+          }
+        };
+        let annVectors: number | null = null;
+        try {
+          annVectors = db.annIndex ? db.annIndex.size() : null;
+        } catch {
+          annVectors = null;
+        }
+        corpus = {
+          guides: guideCount,
+          games: gameCount,
+          chunks: count('SELECT COUNT(*) AS n FROM chunks'),
+          guides_indexed: count('SELECT COUNT(*) AS n FROM guides WHERE indexed_at IS NOT NULL'),
+          ann_vectors: annVectors,
+        };
+      }
+
       res.json({
         initialized: true,
         guides: {
@@ -87,6 +125,7 @@ export function createHealthRouter(deps: HealthRouterDeps): Router {
         games: {
           total: gameCount,
         },
+        ...(corpus && { corpus }),
         server: {
           uptime: process.uptime(),
           memory: process.memoryUsage(),
@@ -106,4 +145,5 @@ export default createHealthRouter({
   guideModel: DefaultGuideModel,
   gameModel: DefaultGameModel,
   initService: DefaultInitService,
+  db: DefaultDatabase,
 });

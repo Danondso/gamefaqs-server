@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { chunkGuide, __testing, type ChunkOpts } from '../src/services/Chunker';
+import { chunkGuide, detectScenario, __testing, type ChunkOpts } from '../src/services/Chunker';
 
 const { classifyLine, classifyParagraph, isBordered, unframe } = __testing;
 
@@ -371,3 +371,53 @@ describe('chunkGuide', () => {
     }
   });
 });
+
+// ─── detectScenario: locks regex/SQL parity with migration v6 ─────────────
+// Each case mirrors a clause in the migration v6 backfill (`secret`, `ng_plus`,
+// `missable`). If a regex pattern drifts from its SQL counterpart, one of these
+// will fail and someone has to either re-align or explicitly accept the drift.
+describe('detectScenario', () => {
+  it('tags ng_plus on "new game+"', () => {
+    expect(detectScenario('Reach max level via New Game+ on a fresh save.')).toBe('ng_plus');
+  });
+
+  it('tags ng_plus on "NG+" regardless of case (matches COLLATE NOCASE in SQL)', () => {
+    expect(detectScenario('Available only on NG+.')).toBe('ng_plus');
+    expect(detectScenario('Available only on ng+.')).toBe('ng_plus');
+  });
+
+  it('tags ng_plus on "second playthrough"', () => {
+    expect(detectScenario('Unlocks on a second playthrough.')).toBe('ng_plus');
+  });
+
+  it('tags secret on "easter egg" / "secret boss" / "secret ending" / "secret level"', () => {
+    expect(detectScenario('There is an easter egg in this room.')).toBe('secret');
+    expect(detectScenario('Defeat the secret boss for a hidden weapon.')).toBe('secret');
+    expect(detectScenario('Reach the secret ending by collecting all medals.')).toBe('secret');
+    expect(detectScenario('Find the secret level entrance behind the wall.')).toBe('secret');
+  });
+
+  it('tags secret on "secret character" (parity with SQL %secret character%)', () => {
+    expect(detectScenario('Unlock the secret character by clearing arcade mode.')).toBe('secret');
+  });
+
+  it('tags secret on "hidden boss" / "hidden level"', () => {
+    expect(detectScenario('Behind the waterfall is a hidden boss.')).toBe('secret');
+    expect(detectScenario('Press B at the title screen to reach the hidden level.')).toBe('secret');
+  });
+
+  it('tags missable on "missable" / "point of no return"', () => {
+    expect(detectScenario('This treasure is missable after Disc 2.')).toBe('missable');
+    expect(detectScenario('Save here — this is the point of no return.')).toBe('missable');
+  });
+
+  it('combines tags in deterministic ng_plus,secret,missable order', () => {
+    const text = 'Only on New Game+: a missable secret boss appears here.';
+    expect(detectScenario(text)).toBe('ng_plus,secret,missable');
+  });
+
+  it('returns undefined when no scenario cues match', () => {
+    expect(detectScenario('Use Cure 3 then Bahamut.')).toBeUndefined();
+  });
+});
+

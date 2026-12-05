@@ -47,7 +47,9 @@ function estimateTokens(text: string): number {
 
 // Detect gated-content scenarios in a chunk's text + heading. Returns a
 // comma-joined tag list (deterministic order) or undefined when nothing
-// matches. Same patterns as the scenario backfill in migration v6, kept in sync.
+// matches. Patterns are kept in sync with the scenario backfill UPDATEs in
+// migration v6 (`src/database/migrations.ts`); the SQL uses COLLATE NOCASE
+// LIKE clauses, this side uses case-insensitive regex.
 //
 // Soft heuristic: false positives are tolerable because the retrieval
 // penalty is soft (0.7×) and only kicks in on plain questions.

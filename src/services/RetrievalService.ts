@@ -30,6 +30,11 @@ import type { EmbeddingService } from './EmbeddingService';
 export interface Citation {
   guide_id: string;
   guide_title: string;
+  /** Canonical game linkage (guides.game_id → games). Null for unlinked guides.
+   *  Lets consumers (MCP, benchmarks) check "right game?" without resolving
+   *  guide_id → game_id → title through extra round trips. */
+  game_id: string | null;
+  game_title: string | null;
   chunk_id: string;
   chunk_index: number;
   gamefaqs_id: string | null;
@@ -41,6 +46,11 @@ export interface Citation {
 
 export interface RetrievalFilters {
   gameId?: string;
+  /** Hard filter to ANY of these games. Used when extraction found
+   * edition/platform variants of the same title (e.g. MGS2 Sons of Liberty
+   * vs Substance) — retrieval runs across all of them and RRF evidence
+   * decides which variant's chunks surface. Ignored when `gameId` is set. */
+  gameIds?: string[];
   canonicalGameGroupId?: string;
   gamefaqsId?: string;
   franchise?: string;
@@ -69,7 +79,6 @@ export interface TitleHit {
   rank: number;
 }
 
-export type RetrievalIntent = 'specific' | 'ambiguous' | 'trick' | 'unanswerable';
 type GameMatchConfidence = 'none' | 'low' | 'medium' | 'high';
 
 export type VectorSearchFn = (queryVector: Float32Array, k: number) => VectorHit[];
@@ -104,6 +113,13 @@ type GameMatchResult = Layer1GamesFtsMatch;
 
 const EXCERPT_CHARS = 300;
 const FILTER_OVERFETCH = 5;
+// Over-fetch multiplier when a hard gameId filter is present. A gameId
+// confines results to a sliver of the corpus — even a LARGE game like FFX
+// holds ~0.5% of 2.6M chunks, so the generic 5× over-fetch (k=100) yields
+// ~0 in-game KNN hits and the post-hoc intersection starves to zero.
+// 50× (k=1000 at the default vecLimit) gives a 0.5%-of-corpus game ~5
+// expected hits; HNSW search at k=1000 is still single-digit ms.
+const GAMEID_FILTER_OVERFETCH = 50;
 // Cap on how many tokens we forward to title-FTS after rarity filtering.
 // More than 3 tends to dilute the rare-token signal that we're trying to
 // preserve.
@@ -192,15 +208,6 @@ const NUMERAL_ALIASES: Record<string, string> = {
   'vi': '6', 'vii': '7', 'viii': '8', 'ix': '9', 'x': '10',
   'xi': '11', 'xii': '12', 'xiii': '13', 'xiv': '14', 'xv': '15',
 };
-const UNANSWERABLE_PATTERNS: RegExp[] = [
-  /\bhow\s+do\s+i\s+beat\s+the\s+(?:first|second|third|final)\s+boss\b/i,
-  /\bhow\s+do\s+i\s+solve\s+the\s+(?:first|second|third|final)\s+puzzle\b/i,
-];
-const TRICK_PATTERNS: RegExp[] = [
-  /\btriforce\b.*\bocarina\s+of\s+time\b/i,
-  /\bfinal\s+boss\b.*\btetris\b/i,
-  /\bsecret\s+combo\b.*\bone-?shot\b/i,
-];
 const CONTEXT_PREPOSITIONS = new Set(['in', 'for', 'from', 'on', 'at']);
 const LOW_SIGNAL_SINGLE_TOKENS = new Set([
   'cloud', 'burn', 'key', 'start', 'boss', 'class', 'first', 'second', 'last', 'name', 'stars',
@@ -215,6 +222,7 @@ interface ChunkRow {
   scenario: string | null;
   guide_title: string;
   guide_game_id: string | null;
+  game_title: string | null;
   guide_metadata: string | null;
 }
 
@@ -421,8 +429,12 @@ export class RetrievalService {
     filters: RetrievalFilters,
     topK: number
   ): Promise<{ citations: Citation[]; embedMs: number; retrieveMs: number }> {
+    // Unified view of the game filter: a single gameId or a variant set.
+    const gameIdList = filters.gameId
+      ? [filters.gameId]
+      : (filters.gameIds ?? []);
     const hasFilters = !!(
-      filters.gameId ||
+      gameIdList.length > 0 ||
       filters.gamefaqsId ||
       filters.franchise ||
       filters.language ||
@@ -433,7 +445,11 @@ export class RetrievalService {
       filters.genre ||
       (filters.tags && filters.tags.length > 0)
     );
-    const vecK = hasFilters ? this.vecLimit * FILTER_OVERFETCH : this.vecLimit;
+    const vecK = gameIdList.length > 0
+      ? this.vecLimit * GAMEID_FILTER_OVERFETCH
+      : hasFilters
+        ? this.vecLimit * FILTER_OVERFETCH
+        : this.vecLimit;
 
     const tEmbedStart = now();
     const queryVec = await this.embeddings.embed(question);
@@ -453,8 +469,6 @@ export class RetrievalService {
       console.warn('[Retrieval] vector search failed, continuing with FTS only:', err.message);
     }
 
-    const intent = detectRetrievalIntent(question, Boolean(filters.gameId));
-
     // FTS5 chokes on raw user input: `?`, `!`, parentheses, and bare AND/OR/NOT
     // are all reserved syntax. Strip operator chars and quote each token
     // individually so the tokens OR together as plain terms.
@@ -467,7 +481,20 @@ export class RetrievalService {
     // ("How do I beat the second boss?") with no rare tokens were already
     // misses; degrading their FTS contribution doesn't add new failures.
     const tokens = extractFtsTokens(question);
-    const { survivors: chunkTokens, dropped: droppedChunkTokens } = this.filterToRareChunkTokens(tokens);
+    let { survivors: chunkTokens, dropped: droppedChunkTokens } = this.filterToRareChunkTokens(tokens);
+
+    // With a hard gameId filter, the game's own title tokens are redundant
+    // with the filter and actively harmful in the global BM25 query: they
+    // flood the top-N with sibling-franchise guides ("Fantasy" → every FF
+    // game) that the intersection then discards, starving the FTS source.
+    // Drop them — unless that would empty the query entirely.
+    let gameTitleTokens: Set<string> | null = null;
+    if (gameIdList.length > 0) {
+      gameTitleTokens = this.gameTitleTokens(gameIdList);
+      const informative = chunkTokens.filter(t => !gameTitleTokens!.has(t.toLowerCase()));
+      if (informative.length > 0) chunkTokens = informative;
+      droppedChunkTokens = droppedChunkTokens.filter(t => !gameTitleTokens!.has(t.toLowerCase()));
+    }
     const ftsQuery = tokensToFtsQuery(chunkTokens);
     const effectiveFtsLimit = this.ftsLimit;
     try {
@@ -476,34 +503,36 @@ export class RetrievalService {
       console.warn('[Retrieval] FTS search failed after sanitization:', err.message);
     }
 
-    // Supplementary game-scoped BM25: when a specific game is identified and
-    // tokens were dropped as globally too-common, run a second BM25 restricted
-    // to that game's chunks. This surfaces answer-specific passages that the
-    // global rare-only query misses — e.g. "level" (df=536k globally) is the
-    // key discriminator for "max level in Diablo 2" within D2 chunks.
-    //
-    // Query: combine survivor tokens with the single least-rare dropped token
-    // (SUPP_TOKEN_BUDGET=1). The OR combination means BM25 ranks chunks that
-    // contain both the survivors AND the dropped term above chunks that contain
-    // only one, which targets passages about (e.g.) "max level" more precisely
-    // than the global rare-only query ("max" OR "diablo").
+    // Game-scoped BM25: when a hard gameId filter is present, global BM25
+    // hits rarely survive the post-hoc intersection (even a large game is
+    // <1% of the corpus), so run a BM25 pass restricted to the game's own
+    // chunks. The query is the full informative token set: the surviving
+    // rare tokens (minus the game's title tokens, excluded above) PLUS the
+    // single least-rare dropped token (SUPP_TOKEN_BUDGET=1) — e.g. "level"
+    // (df=536k globally) is the key discriminator for "max level in Diablo
+    // 2" within D2 chunks. Dropped generics stay excluded: their global
+    // posting lists make the MATCH scan slow and they carry no in-game
+    // signal ("beat", "boss" appear in every guide).
     //
     // Short tokens (len < 3) are excluded — single digits and two-letter words
     // are too generic within any game's chunk set to add signal.
-    if (filters.gameId && droppedChunkTokens.length > 0) {
-      const suppTokens = droppedChunkTokens
+    if (
+      gameIdList.length > 0 &&
+      gameIdList.reduce((sum, id) => sum + this.gameChunkCount(id), 0) >= SUPP_MIN_GAME_CHUNKS
+    ) {
+      const suppDropped = droppedChunkTokens
         .filter(t => t.length >= 3 && !SUPP_GENERIC_TOKENS.has(t.toLowerCase()))
         .slice(0, SUPP_TOKEN_BUDGET);
-      // Only run the supplementary pass if the game has enough indexed content.
-      // Sparse/wrong game matches (< SUPP_MIN_GAME_CHUNKS chunks) would add noise.
-      const gameHasContent = suppTokens.length > 0 &&
-        this.gameChunkCount(filters.gameId) >= SUPP_MIN_GAME_CHUNKS;
-      if (gameHasContent) {
-        const suppQuery = tokensToFtsQuery(suppTokens);
+      const scopedTokens = [
+        ...chunkTokens.filter(t => !gameTitleTokens?.has(t.toLowerCase())),
+        ...suppDropped,
+      ];
+      if (scopedTokens.length > 0) {
+        const scopedQuery = tokensToFtsQuery(scopedTokens);
         try {
-          const suppHits = this.gameScopedFtsSearch(suppQuery, effectiveFtsLimit, filters.gameId);
+          const scopedHits = this.gameScopedFtsSearch(scopedQuery, effectiveFtsLimit, gameIdList);
           const existingIds = new Set(ftsHits.map(h => h.chunk_id));
-          for (const h of suppHits) {
+          for (const h of scopedHits) {
             if (!existingIds.has(h.chunk_id)) {
               ftsHits.push(h);
               existingIds.add(h.chunk_id);
@@ -565,16 +594,6 @@ export class RetrievalService {
       filteredTitle = titleChunkHits.filter(h => allowed.has(h.chunk_id));
     }
 
-    if (!hasFilters) {
-      if (intent === 'unanswerable') {
-        return { citations: [], embedMs, retrieveMs: now() - tRetrieveStart };
-      }
-      if (intent === 'trick') {
-        // Trick queries without an explicit game anchor are safer as abstentions.
-        filteredTitle = [];
-      }
-    }
-
     // RRF fusion. Rank within each list (1-indexed) is its position after
     // filtering — preserves original ordering of the pre-filter result.
     const scores = new Map<string, number>();
@@ -610,9 +629,11 @@ export class RetrievalService {
     const placeholders = ranked.map(() => '?').join(',');
     const rows = this.db.query<ChunkRow>(
       `SELECT c.id, c.guide_id, c.chunk_index, c.content, c.gamefaqs_id, c.scenario,
-              g.title AS guide_title, g.game_id AS guide_game_id, g.metadata AS guide_metadata
+              g.title AS guide_title, g.game_id AS guide_game_id, g.metadata AS guide_metadata,
+              gm.title AS game_title
        FROM chunks c
        JOIN guides g ON g.id = c.guide_id
+       LEFT JOIN games gm ON gm.id = g.game_id
        WHERE c.id IN (${placeholders})`,
       ranked.map(r => r[0])
     );
@@ -641,6 +662,8 @@ export class RetrievalService {
       citations.push({
         guide_id: row.guide_id,
         guide_title: row.guide_title,
+        game_id: row.guide_game_id ?? null,
+        game_title: row.game_title ?? null,
         chunk_id: row.id,
         chunk_index: row.chunk_index,
         gamefaqs_id: row.gamefaqs_id ?? null,
@@ -661,6 +684,10 @@ export class RetrievalService {
     if (filters.gameId) {
       where += ' AND g.game_id = ?';
       params.push(filters.gameId);
+    } else if (filters.gameIds && filters.gameIds.length > 0) {
+      const gp = filters.gameIds.map(() => '?').join(',');
+      where += ` AND g.game_id IN (${gp})`;
+      params.push(...filters.gameIds);
     }
     if (filters.canonicalGameGroupId) {
       where += ' AND gm.canonical_group_id = ?';
@@ -752,17 +779,18 @@ export class RetrievalService {
   // running it scoped to the matched game's chunks is cheap enough and
   // surfaces answer-specific passages (e.g. "level 99" in Diablo II) that
   // the global query misses.
-  private gameScopedFtsSearch(query: string, limit: number, gameId: string): FtsHit[] {
+  private gameScopedFtsSearch(query: string, limit: number, gameIds: string[]): FtsHit[] {
+    const placeholders = gameIds.map(() => '?').join(',');
     return this.db.query<FtsHit>(
       `SELECT cf.chunk_id, cf.rank
        FROM chunks_fts cf
        JOIN chunks c ON c.id = cf.chunk_id
        JOIN guides g ON g.id = c.guide_id
        WHERE chunks_fts MATCH ?
-         AND g.game_id = ?
+         AND g.game_id IN (${placeholders})
        ORDER BY cf.rank
        LIMIT ?`,
-      [query, gameId, limit]
+      [query, ...gameIds, limit]
     );
   }
 
@@ -966,6 +994,29 @@ export class RetrievalService {
     return this.cachedTitleTotal;
   }
 
+  // Normalized tokens of a game's own title (parenthetical platform suffix
+  // stripped). Used by retrieveWithTimings to remove game-name tokens from
+  // BM25 queries when that game is already a hard filter — they're redundant
+  // with the filter and flood the global candidate list with sibling-
+  // franchise guides.
+  private gameTitleTokens(gameIds: string[]): Set<string> {
+    const out = new Set<string>();
+    try {
+      const placeholders = gameIds.map(() => '?').join(',');
+      const rows = this.db.query<{ title: string }>(
+        `SELECT title FROM games WHERE id IN (${placeholders})`, gameIds
+      );
+      for (const row of rows) {
+        if (!row?.title) continue;
+        const stripped = row.title.replace(/\s*\([^)]*\)/g, '').trim();
+        for (const t of normalizeTitleTokens(stripped || row.title)) out.add(t);
+      }
+    } catch {
+      // games table unreadable — skip the exclusion rather than fail retrieval.
+    }
+    return out;
+  }
+
   // Default game-match: tokenize the question, generate n-grams from longest
   // to shortest, try each (and its numeral-aliased variants) as a phrase
   // query against games_fts. Returns matching game_ids on first hit, or [].
@@ -1110,21 +1161,6 @@ export class RetrievalService {
 // embed step's wall time without re-implementing performance.now() bookkeeping.
 export const now = (): number => performance.now();
 
-// Heuristic intent policy used only to steer retrieval filtering aggressiveness.
-// - specific: explicit game extraction succeeded -> enforce hard game gate.
-// - ambiguous: no strong signal either way -> keep softer fallback behavior.
-// - trick/unanswerable: avoid broad retrieval when the prompt is likely a trap.
-export function detectRetrievalIntent(question: string, hasGameMatch: boolean): RetrievalIntent {
-  if (hasGameMatch) return 'specific';
-  for (const rx of TRICK_PATTERNS) {
-    if (rx.test(question)) return 'trick';
-  }
-  for (const rx of UNANSWERABLE_PATTERNS) {
-    if (rx.test(question)) return 'unanswerable';
-  }
-  return 'ambiguous';
-}
-
 function classifyGameMatchConfidence(
   questionTokens: string[],
   phraseTokens: string[],
@@ -1137,6 +1173,13 @@ function classifyGameMatchConfidence(
   const token = phraseTokens[0];
   if (token.length < MIN_1GRAM_LEN) return 'low';
   if (LOW_SIGNAL_SINGLE_TOKENS.has(token)) return 'low';
+  // Preposition context outranks the bare-title demotion below: "in
+  // Earthbound", "for StarCraft" — a preposition immediately before the
+  // token is the question explicitly naming the game, even when the match
+  // is a bare-title 1-gram. ("Solid Snake's father" still demotes: "snake"
+  // follows "solid", not a preposition.)
+  const idx = questionTokens.indexOf(token);
+  if (idx > 0 && CONTEXT_PREPOSITIONS.has(questionTokens[idx - 1])) return 'high';
   // 1-gram phrase that matched ONLY a bare-title game (e.g. "snake" → game
   // titled "Snake"). The matcher is too loose here because any noun-shaped
   // word that happens to also be a standalone game title would otherwise
@@ -1145,8 +1188,6 @@ function classifyGameMatchConfidence(
   // layers — which after EntitySeedService has run know that "solid snake"
   // is an MGS character, not the standalone Snake game.
   if (bareTitleHit) return 'low';
-  const idx = questionTokens.indexOf(token);
-  if (idx > 0 && CONTEXT_PREPOSITIONS.has(questionTokens[idx - 1])) return 'high';
   return 'medium';
 }
 
@@ -1191,6 +1232,9 @@ export const TITLE_DECORATION_TOKENS = new Set([
 function normalizeTitleTokens(title: string): string[] {
   return title
     .toLowerCase()
+    // Same apostrophe collapse as extractGameMatchTokens — keeps the
+    // post-filter comparison consistent should a title ever carry one.
+    .replace(/['’ʼ]/gu, '')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
     .filter(t => t.length > 0);
@@ -1315,7 +1359,14 @@ export function extractFtsTokens(question: string): string[] {
 //
 // Exported for tests.
 export function extractGameMatchTokens(question: string): string[] {
-  const cleaned = question.replace(/[^\p{L}\p{N}\s]/gu, ' ');
+  // Collapse apostrophes BEFORE the punctuation→space replacement: game
+  // titles in the DB come from hyphenated slugs and never contain
+  // apostrophes ("Links Awakening", "Yoshis Island"). Replacing the
+  // apostrophe with a space would tokenize "Link's" as `link s`, which can
+  // never phrase-match the single DB token "links".
+  const cleaned = question
+    .replace(/['’ʼ]/gu, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ');
   const tokens: string[] = [];
   for (const raw of cleaned.split(/\s+/)) {
     if (!raw) continue;
@@ -1333,8 +1384,14 @@ export function extractGameMatchTokens(question: string): string[] {
 // English ("Re: that question") would falsely expand to "resident evil".
 //
 // Returns the powerset over which abbreviation positions to expand (always
-// includes the original at index 0). Capped at 4 variants — up to 2
-// abbreviations per phrase, which is far more than any real game name.
+// includes the original at index 0). Capped at 4 variants under composition
+// with numeralAliasVariants (which already 8×).
+//
+// Rightmost-first cap: when more than 2 abbreviations match, the cap drops
+// the leftmost positions. Mask bit 0 corresponds to the rightmost abbreviation,
+// bit 1 to the next-rightmost, etc. This matches `defaultGameMatch`'s
+// right-to-left n-gram walk: questions tend to put the game name at the end,
+// so the rightmost abbreviation is the most likely one worth expanding.
 //
 // Exported for tests.
 export function abbreviationVariants(tokens: string[]): string[][] {
@@ -1342,9 +1399,7 @@ export function abbreviationVariants(tokens: string[]): string[][] {
 
   const isNumeric = (s: string): boolean => NUMERAL_ALIASES[s] !== undefined;
 
-  // Identify abbreviation positions in the ORIGINAL token sequence. These
-  // indices are stable across mask iterations because we always rebuild
-  // from `tokens` rather than from a previously-spliced variant.
+  // Identify abbreviation positions in the ORIGINAL token sequence (left-to-right).
   const positions: number[] = [];
   for (let i = 0; i < tokens.length; i++) {
     if (!ABBREV_EXPANSIONS[tokens[i]]) continue;
@@ -1355,26 +1410,23 @@ export function abbreviationVariants(tokens: string[]): string[][] {
   }
   if (positions.length === 0) return [tokens];
 
+  // Map token index → bit index, with bit 0 = rightmost. So when the cap
+  // drops high-bit masks, the leftmost positions are the ones never expanded.
+  const positionToBit = new Map<number, number>();
+  for (let b = 0; b < positions.length; b++) {
+    positionToBit.set(positions[positions.length - 1 - b], b);
+  }
+
   // Cap the powerset at 4 (= 2^2) so the variant explosion stays bounded
-  // under composition with numeralAliasVariants (which can already 8x).
+  // under composition with numeralAliasVariants.
   const cap = Math.min(4, 1 << positions.length);
   const variants: string[][] = [];
   for (let mask = 0; mask < cap; mask++) {
-    // Rebuild from the ORIGINAL tokens. Walk left to right; whenever we
-    // hit an abbreviation position whose mask bit is set, push the
-    // expansion instead of the original token. Index drift across the
-    // splice is invisible to this loop because we read from `tokens` (the
-    // pre-splice array), not from a variant under construction.
     const variant: string[] = [];
-    let bitIndex = 0;
     for (let i = 0; i < tokens.length; i++) {
-      if (bitIndex < positions.length && positions[bitIndex] === i) {
-        if ((mask >> bitIndex) & 1) {
-          variant.push(...ABBREV_EXPANSIONS[tokens[i]]);
-        } else {
-          variant.push(tokens[i]);
-        }
-        bitIndex++;
+      const bit = positionToBit.get(i);
+      if (bit !== undefined && ((mask >> bit) & 1)) {
+        variant.push(...ABBREV_EXPANSIONS[tokens[i]]);
       } else {
         variant.push(tokens[i]);
       }

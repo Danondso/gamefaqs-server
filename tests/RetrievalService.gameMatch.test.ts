@@ -9,7 +9,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createTestDatabase } from './helpers/testDb';
 import type { IDatabase } from '../src/interfaces/IDatabase';
-import { RetrievalService, passesTitleBoundaryFilter, isTitlePrefixMatch, detectRetrievalIntent } from '../src/services/RetrievalService';
+import { RetrievalService, passesTitleBoundaryFilter, isTitlePrefixMatch } from '../src/services/RetrievalService';
 import type { EmbeddingService } from '../src/services/EmbeddingService';
 
 const mockEmbedder = {
@@ -255,24 +255,5 @@ describe('isTitlePrefixMatch (unit)', () => {
 
   it('phrase absent from title rejects', () => {
     expect(isTitlePrefixMatch(['portal'], 'Diablo')).toBe(false);
-  });
-});
-
-describe('detectRetrievalIntent (unit)', () => {
-  it('treats explicit game matches as specific', () => {
-    expect(detectRetrievalIntent('How do I beat Sephiroth in Final Fantasy VII?', true)).toBe('specific');
-  });
-
-  it('tags no-context ordinal boss questions as unanswerable', () => {
-    expect(detectRetrievalIntent('How do I beat the second boss?', false)).toBe('unanswerable');
-  });
-
-  it('tags known false-premise patterns as trick', () => {
-    expect(detectRetrievalIntent("Where's the Triforce in Ocarina of Time?", false)).toBe('trick');
-    expect(detectRetrievalIntent('How do I beat the final boss in Tetris?', false)).toBe('trick');
-  });
-
-  it('falls back to ambiguous for broad queries without explicit game extraction', () => {
-    expect(detectRetrievalIntent('How do I learn Ultima?', false)).toBe('ambiguous');
   });
 });

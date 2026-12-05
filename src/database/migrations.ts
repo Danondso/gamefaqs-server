@@ -400,13 +400,14 @@ const migration_v6: Migration = {
     addColumnIfMissing(db, 'chunks', 'scenario', 'TEXT');
     const scenarioTxn = db.transaction(() => {
       // ng_plus: New Game+ / NG+ / second playthrough markers.
+      // Kept in sync with NG_PLUS_RE in src/services/Chunker.ts.
       db.exec(`
         UPDATE chunks SET scenario = 'ng_plus'
         WHERE scenario IS NULL
           AND (
             content LIKE '%new game+%' COLLATE NOCASE
             OR content LIKE '%new game +%' COLLATE NOCASE
-            OR content LIKE '%NG+%'
+            OR content LIKE '%NG+%' COLLATE NOCASE
             OR content LIKE '%second playthrough%' COLLATE NOCASE
           )
       `);
@@ -414,6 +415,7 @@ const migration_v6: Migration = {
       // multi-token search to avoid matching innocuous "hidden" usage in
       // mechanics text. False positives are tolerable — the retrieval-side
       // penalty is soft (0.7×) and only fires on plain questions.
+      // Kept in sync with SECRET_RE in src/services/Chunker.ts.
       db.exec(`
         UPDATE chunks SET scenario = COALESCE(scenario || ',', '') || 'secret'
         WHERE (scenario IS NULL OR scenario NOT LIKE '%secret%')
@@ -422,6 +424,7 @@ const migration_v6: Migration = {
             OR content LIKE '%secret boss%' COLLATE NOCASE
             OR content LIKE '%secret ending%' COLLATE NOCASE
             OR content LIKE '%secret level%' COLLATE NOCASE
+            OR content LIKE '%secret character%' COLLATE NOCASE
             OR content LIKE '%hidden boss%' COLLATE NOCASE
             OR content LIKE '%hidden level%' COLLATE NOCASE
           )

@@ -4,11 +4,18 @@
 
 # --- Stage 1: build TypeScript ---------------------------------------------
 FROM node:20-bookworm-slim AS builder
+# Toolchain for native deps (better-sqlite3): when the prebuilt-binary
+# download times out, npm falls back to node-gyp, which needs python3/make/g++.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 make g++ \
+  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package*.json tsconfig.json ./
 RUN npm ci --no-audit --no-fund
 COPY src ./src
 RUN npm run build
+# Strip dev deps so the runtime stage can copy node_modules as-is.
+RUN npm prune --omit=dev
 
 # --- Stage 2: runtime ------------------------------------------------------
 FROM node:20-bookworm-slim AS runtime
@@ -20,12 +27,10 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# Install only production deps in the runtime stage so dev deps never enter
-# the final image at all (vs. installing+pruning in a single layer, which
-# leaves them in earlier cached layers).
+# node_modules comes pre-built and pruned from the builder stage — no npm ci
+# here, so the runtime image needs no toolchain and dev deps never enter it.
 COPY package*.json ./
-RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
-
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
 RUN mkdir -p /data/db /tmp/gamefaqs

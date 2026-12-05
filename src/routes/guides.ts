@@ -6,6 +6,7 @@ import type { AnswerService } from '../services/AnswerService';
 import type { RetrievalService } from '../services/RetrievalService';
 import type { SessionContextService } from '../services/SessionContextService';
 import { createSlidingWindowRateLimiter } from '../middleware/rateLimit';
+import { createAdminAuth } from '../middleware/adminAuth';
 
 export interface GuidesRouterDeps {
   guideModel: IGuideModel;
@@ -13,8 +14,8 @@ export interface GuidesRouterDeps {
   // POST /answer responds with 503 ("answer service not configured").
   answerService?: AnswerService;
   sessionContextService?: SessionContextService;
-  // TEMP DEBUG: optional, enables POST /_debug_retrieve for diagnosing
-  // per-source retrieval behavior. Remove with the route.
+  // Optional: enables POST /_debug_retrieve for diagnosing per-source
+  // retrieval behavior. Route is gated behind ADMIN_TOKEN when set.
   retrievalService?: RetrievalService;
 }
 
@@ -30,6 +31,62 @@ function sanitizeContentDispositionFilename(filename: string): string {
     .replace(/\n/g, ' ')
     .replace(/\s+/g, ' ')
     .trim() || 'download';
+}
+
+interface ParsedQuestionBody {
+  question: string;
+  filters: { gameId?: string; platform?: string; genre?: string; tags?: string[]; tagMatch?: 'any' | 'all' };
+  topK: number;
+}
+
+/**
+ * Validate the question/filters/top_k portion of an /answer or /retrieve body.
+ * Writes the 400 response and returns null on invalid input.
+ */
+function parseQuestionBody(req: Request, res: Response): ParsedQuestionBody | null {
+  const { question, game_id, platform, genre, tags, tag_match, top_k } = req.body ?? {};
+
+  if (typeof question !== 'string' || question.trim().length === 0) {
+    res.status(400).json({ error: 'question is required' });
+    return null;
+  }
+  if (question.length > 1000) {
+    res.status(400).json({ error: 'question must be 1000 characters or fewer' });
+    return null;
+  }
+  if (game_id !== undefined && typeof game_id !== 'string') {
+    res.status(400).json({ error: 'game_id must be a string' });
+    return null;
+  }
+  if (platform !== undefined && typeof platform !== 'string') {
+    res.status(400).json({ error: 'platform must be a string' });
+    return null;
+  }
+  if (genre !== undefined && typeof genre !== 'string') {
+    res.status(400).json({ error: 'genre must be a string' });
+    return null;
+  }
+  if (tags !== undefined && (!Array.isArray(tags) || !tags.every(t => typeof t === 'string'))) {
+    res.status(400).json({ error: 'tags must be an array of strings' });
+    return null;
+  }
+  if (tag_match !== undefined && tag_match !== 'any' && tag_match !== 'all') {
+    res.status(400).json({ error: "tag_match must be 'any' or 'all'" });
+    return null;
+  }
+  let topK = config.ragTopK;
+  if (top_k !== undefined) {
+    if (typeof top_k !== 'number' || !Number.isInteger(top_k) || top_k < 1 || top_k > 20) {
+      res.status(400).json({ error: 'top_k must be an integer between 1 and 20' });
+      return null;
+    }
+    topK = top_k;
+  }
+  return {
+    question: question.trim(),
+    filters: { gameId: game_id, platform, genre, tags, tagMatch: tag_match },
+    topK,
+  };
 }
 
 export function createGuidesRouter(deps: GuidesRouterDeps): Router {
@@ -48,44 +105,10 @@ export function createGuidesRouter(deps: GuidesRouterDeps): Router {
   // the :id handler.
   router.post('/answer', answerRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { question, game_id, platform, genre, tags, tag_match, top_k, session_id, clear_context } = req.body ?? {};
+      const parsed = parseQuestionBody(req, res);
+      if (!parsed) return;
+      const { session_id, clear_context } = req.body ?? {};
 
-      if (typeof question !== 'string' || question.trim().length === 0) {
-        res.status(400).json({ error: 'question is required' });
-        return;
-      }
-      if (question.length > 1000) {
-        res.status(400).json({ error: 'question must be 1000 characters or fewer' });
-        return;
-      }
-      if (game_id !== undefined && typeof game_id !== 'string') {
-        res.status(400).json({ error: 'game_id must be a string' });
-        return;
-      }
-      if (platform !== undefined && typeof platform !== 'string') {
-        res.status(400).json({ error: 'platform must be a string' });
-        return;
-      }
-      if (genre !== undefined && typeof genre !== 'string') {
-        res.status(400).json({ error: 'genre must be a string' });
-        return;
-      }
-      if (tags !== undefined && (!Array.isArray(tags) || !tags.every(t => typeof t === 'string'))) {
-        res.status(400).json({ error: 'tags must be an array of strings' });
-        return;
-      }
-      if (tag_match !== undefined && tag_match !== 'any' && tag_match !== 'all') {
-        res.status(400).json({ error: "tag_match must be 'any' or 'all'" });
-        return;
-      }
-      let topK = config.ragTopK;
-      if (top_k !== undefined) {
-        if (typeof top_k !== 'number' || !Number.isInteger(top_k) || top_k < 1 || top_k > 20) {
-          res.status(400).json({ error: 'top_k must be an integer between 1 and 20' });
-          return;
-        }
-        topK = top_k;
-      }
       if (session_id !== undefined && typeof session_id !== 'string') {
         res.status(400).json({ error: 'session_id must be a string' });
         return;
@@ -107,13 +130,13 @@ export function createGuidesRouter(deps: GuidesRouterDeps): Router {
         }
         const ctx = sessionId && sessionContextService ? sessionContextService.get(sessionId) : undefined;
         const result = await answerService.answer(
-          question.trim(),
-          { gameId: game_id, platform, genre, tags, tagMatch: tag_match },
-          topK,
+          parsed.question,
+          parsed.filters,
+          parsed.topK,
           { establishedGameId: ctx?.establishedGameId, recentTurns: ctx?.turns }
         );
         if (sessionId && sessionContextService) {
-          sessionContextService.appendTurn(sessionId, { role: 'user', text: question.trim() });
+          sessionContextService.appendTurn(sessionId, { role: 'user', text: parsed.question });
           sessionContextService.appendTurn(sessionId, { role: 'assistant', text: result.answer });
           if (result.extraction.status === 'confident') {
             sessionContextService.setGame(sessionId, result.extraction.gameId);
@@ -141,9 +164,61 @@ export function createGuidesRouter(deps: GuidesRouterDeps): Router {
     }
   });
 
-  // TEMP DEBUG: per-source retrieval inspection. No fusion, no synth.
-  // Body: { question: string, k?: number }
-  router.post('/_debug_retrieve', async (req: Request, res: Response, next: NextFunction) => {
+  // POST /api/guides/retrieve — the answer pipeline WITHOUT synthesis:
+  // extraction → game filter → hybrid retrieval → sibling rescue. Returns the
+  // fused citations (excerpt only, no full chunk content) plus the extraction
+  // outcome and any pre-synthesis refusal. This is what the retrieval
+  // benchmark scores against: fast, deterministic, and unaffected by the
+  // synthesis model. Admin-gated like _debug_retrieve (open when ADMIN_TOKEN
+  // is unset). Body: same question/filter/top_k shape as /answer.
+  router.post('/retrieve', createAdminAuth(), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = parseQuestionBody(req, res);
+      if (!parsed) return;
+
+      if (!answerService) {
+        res.status(503).json({ error: 'Answer service not configured' });
+        return;
+      }
+
+      try {
+        const result = await answerService.retrieveForQuestion(parsed.question, parsed.filters, parsed.topK);
+        res.json({
+          citations: result.citations.map(c => ({
+            guide_id: c.guide_id,
+            guide_title: c.guide_title,
+            game_id: c.game_id,
+            game_title: c.game_title,
+            chunk_id: c.chunk_id,
+            chunk_index: c.chunk_index,
+            excerpt: c.excerpt,
+            score: c.score,
+          })),
+          extraction: result.extraction,
+          refusal: result.refusal,
+          game_id_used: result.game_id_used,
+          timing_ms: { embed: Math.round(result.embedMs), retrieve: Math.round(result.retrieveMs) },
+        });
+      } catch (err: any) {
+        const message = err?.message ?? '';
+        if (message.startsWith('Embedding API error') || message.includes('Embedding dim mismatch') || message === 'TIMEOUT') {
+          console.error(`[${new Date().toISOString()}] [Retrieve] embedding error: ${message}`);
+          res.status(503).json({ error: 'Embedding service unavailable' });
+          return;
+        }
+        next(err);
+      }
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Per-source retrieval inspection (no fusion, no synth) — diagnostic-only.
+  // Gated behind ADMIN_TOKEN: with the env var set, callers must pass
+  // `Authorization: Bearer <token>` or `?token=`. With the env var unset, the
+  // route is open (matches the rest of the admin auth model). Body:
+  // { question: string, k?: number }
+  router.post('/_debug_retrieve', createAdminAuth(), async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (!retrievalService) {
         res.status(503).json({ error: 'retrieval service not configured' });

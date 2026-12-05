@@ -114,42 +114,73 @@ export class GameExtractionService {
     // Prefer the game whose title exactly equals the phrase tokens — no decoration at all.
     const phraseNorm = m.phraseTokens.join(' ');
     const placeholders = unique.map(() => '?').join(',');
-    const rows = this.db.query<{ id: string; title: string }>(
-      `SELECT id, title FROM games WHERE id IN (${placeholders})`,
+    const rows = this.db.query<{ id: string; title: string; guide_count: number }>(
+      `SELECT g.id, g.title,
+              (SELECT COUNT(*) FROM guides gd WHERE gd.game_id = g.id) AS guide_count
+       FROM games g WHERE g.id IN (${placeholders})`,
       unique
     );
-    const exactMatch = rows.find(r =>
+    // Several rows can share the exact same title (the same game catalogued
+    // per-platform — e.g. three rows titled "Street Fighter II" with 1, 1,
+    // and 7 linked guides). An arbitrary pick used to land on a near-empty
+    // row and starve retrieval; prefer the row with the most linked guides.
+    const exactMatches = rows.filter(r =>
       r.title.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim() === phraseNorm
     );
-    if (exactMatch) {
+    if (exactMatches.length > 0) {
+      const best = exactMatches.reduce((a, b) => (b.guide_count > a.guide_count ? b : a));
       return {
         status: 'confident',
-        gameId: exactMatch.id,
+        gameId: best.id,
         confidence: layer1FtsConfidenceScore(m.confidence),
         reason: 'games_fts_title',
       };
     }
-    return { status: 'ambiguous', gameIds: unique.slice(0, 3), reason: 'games_fts_multiple' };
+    // Order ambiguous candidates by guide count so downstream consumers
+    // (multi-game retrieval, disambiguation prompts) see the best-documented
+    // variant first.
+    const ordered = [...rows]
+      .sort((a, b) => b.guide_count - a.guide_count)
+      .map(r => r.id);
+    return { status: 'ambiguous', gameIds: ordered.slice(0, 3), reason: 'games_fts_multiple' };
   }
 
-  private matchExplicitAlias(normalizedQuestion: string): ExtractionOutcome {
+  // Full alias table, pre-normalized, cached for 5 minutes. The previous
+  // implementation loaded `ORDER BY confidence DESC LIMIT 4000` per call —
+  // but with 27k rows of which >14k tie at confidence 1.0, SQLite returned
+  // an ARBITRARY 4000-row subset, so most aliases (including exact 1.0
+  // matches like "earthbound") were simply never consulted. Aliases change
+  // only when EntitySeedService runs, so a coarse TTL is fine.
+  private aliasCache: { rows: AliasRow[]; at: number } | null = null;
+
+  private loadAliases(): AliasRow[] {
+    if (this.aliasCache && Date.now() - this.aliasCache.at < 300_000) {
+      return this.aliasCache.rows;
+    }
     const rows = this.db.query<AliasRow>(
-      `SELECT alias, game_id, confidence FROM game_aliases ORDER BY confidence DESC LIMIT 4000`
+      `SELECT alias, game_id, confidence FROM game_aliases`
     );
-    const matches = rows.filter(r => {
-      const alias = normalize(r.alias);
+    const prepared = rows
+      .map(r => ({ ...r, alias: normalize(r.alias) }))
       // Aliases under 3 chars are too generic to match safely (`s`, `re`,
       // `ff` would be ambiguous without numeral context). 3 chars and up
       // covers `mgs`, `gta`, `kh1`, etc.
-      if (alias.length < 3) return false;
+      .filter(r => r.alias.length >= 3);
+    this.aliasCache = { rows: prepared, at: Date.now() };
+    return prepared;
+  }
+
+  private matchExplicitAlias(normalizedQuestion: string): ExtractionOutcome {
+    const rows = this.loadAliases();
+    const matches = rows.filter(r => {
       // Cheap prefilter — most rows fail here so we don't pay regex cost.
-      if (!normalizedQuestion.includes(alias)) return false;
+      if (!normalizedQuestion.includes(r.alias)) return false;
       // Whole-word boundary check: prevents alias `aer` from matching
       // questions containing "aerith" or "aero", and alias `name`
       // from matching every question containing "what's X's name?".
       // Without this, naive includes() picks an arbitrary game whose
       // title fragment happens to be a substring of the question.
-      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const escaped = r.alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return new RegExp(`\\b${escaped}\\b`).test(normalizedQuestion);
     });
     if (matches.length === 0) return { status: 'unclear', reason: 'no_alias_match' };

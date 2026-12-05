@@ -9,6 +9,12 @@ interface Args {
   target?: string;
   output: string;
   writeStatus: boolean;
+  /**
+   * Required alongside `--write-status` to actually perform the UPDATE. Without
+   * it the CLI prints what it would write and exits non-zero, so a typo in
+   * `DB_PATH` can't accidentally clobber `chunks.review_status` in a prod DB.
+   */
+  confirm: boolean;
 }
 
 interface ChunkRow {
@@ -21,7 +27,13 @@ interface ChunkRow {
 }
 
 function parseArgs(argv: string[]): Args {
-  const args: Args = { sample: 100, mode: 'random', output: 'chunk-validation.json', writeStatus: false };
+  const args: Args = {
+    sample: 100,
+    mode: 'random',
+    output: 'chunk-validation.json',
+    writeStatus: false,
+    confirm: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     const value = argv[i + 1];
@@ -30,6 +42,7 @@ function parseArgs(argv: string[]): Args {
     if (key === '--target' && value) args.target = value;
     if (key === '--output' && value) args.output = value;
     if (key === '--write-status') args.writeStatus = true;
+    if (key === '--confirm') args.confirm = true;
   }
   return args;
 }
@@ -91,6 +104,15 @@ function main(): void {
     };
   });
   if (args.writeStatus) {
+    if (!args.confirm) {
+      process.stderr.write(
+        `[chunkValidationCli] --write-status would UPDATE chunks.review_status on ${rows.length} rows ` +
+        `in DB at "${config.dbPath}".\n` +
+        `Refusing without --confirm. Re-run with both --write-status and --confirm to proceed.\n`
+      );
+      Database.close();
+      process.exit(2);
+    }
     const tx = Database.getDb().transaction((updates: typeof rows) => {
       for (const r of updates) {
         Database.run(`UPDATE chunks SET review_status = ? WHERE id = ?`, [r.flagged ? `flagged:${r.reason}` : 'ok', r.chunk_id]);

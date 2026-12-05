@@ -556,9 +556,22 @@ describe('extractGameMatchTokens', () => {
       .toEqual(['symphony', 'of', 'the', 'night']);
   });
 
-  it('splits punctuation into spaces (apostrophes, hyphens)', () => {
+  it('splits punctuation into spaces (hyphens)', () => {
+    expect(extractGameMatchTokens('Banjo-Kazooie bonus rooms?'))
+      .toEqual(['banjo', 'kazooie', 'bonus', 'rooms']);
+  });
+
+  it('collapses apostrophes instead of splitting on them', () => {
+    // DB titles come from hyphenated slugs and never contain apostrophes
+    // ("Links Awakening"). Splitting "Link's" into `link s` made possessive
+    // titles unmatchable; collapsing yields the DB's token form.
+    expect(extractGameMatchTokens("How do I wake the Wind Fish in Link's Awakening?"))
+      .toEqual(['how', 'do', 'i', 'wake', 'the', 'wind', 'fish', 'in', 'links', 'awakening']);
     expect(extractGameMatchTokens("Who's the first enemy in FFX?"))
-      .toEqual(['who', 's', 'the', 'first', 'enemy', 'in', 'ffx']);
+      .toEqual(['whos', 'the', 'first', 'enemy', 'in', 'ffx']);
+    // Typographic apostrophe (U+2019) collapses the same way.
+    expect(extractGameMatchTokens('Yoshi’s Island secrets'))
+      .toEqual(['yoshis', 'island', 'secrets']);
   });
 });
 
@@ -630,5 +643,26 @@ describe('abbreviationVariants', () => {
     // Two abbreviations both at boundaries: produces full 2x2 = 4 variants.
     const variants = abbreviationVariants(['gta', 'is', 'mgs']);
     expect(variants.length).toBe(4);
+  });
+
+  it('rightmost-first: with 3 abbreviations the cap drops the LEFTMOST position', () => {
+    // ['gta', '2', 'mgs', 'ff'] has 3 expandable positions (gta@0 boundary,
+    // mgs@2 numeral-adjacent, ff@3 boundary). cap=4, so only the two rightmost
+    // (mgs, ff) ever toggle; gta is never expanded. Matches defaultGameMatch's
+    // right-to-left walk — questions put the game name at the end.
+    const variants = abbreviationVariants(['gta', '2', 'mgs', 'ff']);
+    expect(variants.length).toBe(4);
+    // Original (no expansion) is always present.
+    expect(variants).toContainEqual(['gta', '2', 'mgs', 'ff']);
+    // Rightmost (ff) expands.
+    expect(variants).toContainEqual(['gta', '2', 'mgs', 'final', 'fantasy']);
+    // Next-rightmost (mgs) expands, alone and combined with ff.
+    expect(variants).toContainEqual(['gta', '2', 'metal', 'gear', 'solid', 'ff']);
+    expect(variants).toContainEqual(['gta', '2', 'metal', 'gear', 'solid', 'final', 'fantasy']);
+    // Crucially, no variant expands gta — it sits leftmost and is dropped by the cap.
+    for (const v of variants) {
+      expect(v[0]).toBe('gta');
+      expect(v).not.toContain('grand');
+    }
   });
 });
