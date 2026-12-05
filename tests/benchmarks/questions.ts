@@ -581,6 +581,45 @@ const HOLDOUT_QUESTIONS: BenchQuestion[] = [
 
 export const ALL_QUESTIONS: BenchQuestion[] = [...DEV_QUESTIONS, ...HOLDOUT_QUESTIONS];
 
+// ---------------------------------------------------------------------------
+// Answer patterns — used by the passage benchmark (passage-answer.test.ts).
+//
+// Title recall only shows that a passage came from the right GAME, which a
+// game-scoped search guarantees. These patterns test what matters to a reader:
+// does a returned passage actually CONTAIN the answer? Each is a fact that is
+// stable across guides and loose enough to survive fan-FAQ spelling. Only
+// questions with one well-known factual answer get a pattern; open-ended ones
+// ("best Zerg build order") are left out rather than scored against a guess.
+//
+// Keyed by the exact question text above.
+// ---------------------------------------------------------------------------
+export const ANSWER_PATTERNS: Record<string, RegExp> = {
+  'How do I get the Master Sword in Ocarina of Time?': /temple of time[\s\S]{0,400}stones|stones[\s\S]{0,400}temple of time/i,
+  'How do I beat the Elite Four in Pokemon Red?': /lorelei/i,
+  'How do I beat Krauser in Resident Evil 4?': /krauser[\s\S]{0,600}knife|knife[\s\S]{0,600}krauser/i,
+  'How do I find the inverted castle in Castlevania Symphony of the Night?': /holy glasses/i,
+  'How do I get to the secret cow level in Diablo 2?': /wirt'?s leg/i,
+  "Who's the first enemy I fight in Final Fantasy X?": /sinscale/i,
+  'What weapon does Cloud start with?': /buster sword/i,
+  'How many stars are in Super Mario 64?': /\b120\s+(power\s+)?stars/i,
+  'What is the max level in Diablo 2?': /level\s+99|\b99th level|lvl\.?\s*99/i,
+  'How many Triforce shards are in Wind Waker?': /\b(8|eight)\s+(triforce\s+)?(shards|charts|pieces)/i,
+  'Why did Sephiroth burn down Nibelheim?': /jenova/i,
+  "Who is Solid Snake's father?": /big boss/i,
+  "What's Aerith's last name?": /gainsborough/i,
+  "What's the missingno glitch in Pokemon Red?": /cinnabar/i,
+  'What are the cheats for the weapon sets in GTA San Andreas?': /R1,?\s*R2,?\s*L1,?\s*R2/i,
+  'How do I beat Psycho Mantis in Metal Gear Solid?': /controller[\s\S]{0,200}(port|slot)\s*(2|two)|(second|2nd) controller|controller (2|two)/i,
+  'How do I get the Screw Attack in Super Metroid?': /screw attack[\s\S]{0,800}norfair|norfair[\s\S]{0,800}screw attack/i,
+  'How do I get Super Sonic in Sonic the Hedgehog 2?': /(50|fifty) rings/i,
+  'How do I beat Giygas in Earthbound?': /\bpray/i,
+  'How many Jiggies are in Banjo-Kazooie?': /\b100\s+jiggies/i,
+  'Where do I find the Great Knife in Silent Hill 2?': /great knife[\s\S]{0,600}labyrinth|labyrinth[\s\S]{0,600}great knife/i,
+  'How do I get Excalibur II in Final Fantasy IX?': /12 hours|twelve hours/i,
+  "How do I wake the Wind Fish in Link's Awakening?": /instruments/i,
+  'What order should I fight the Robot Masters in Mega Man 2?': /metal\s?man/i,
+};
+
 /**
  * Select questions per the RAG_BENCH_SET env contract:
  *   'dev' (default) — iteration set

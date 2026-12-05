@@ -58,6 +58,7 @@ export const config = {
   annSaveEveryGuides: parseInt(process.env.ANN_SAVE_EVERY_GUIDES || '100', 10),
   ragTopK: parseInt(process.env.RAG_TOP_K || '8', 10),
   answerRateLimitPerMin: parseInt(process.env.ANSWER_RATE_LIMIT || '10', 10),
+  passagesRateLimitPerMin: parseInt(process.env.PASSAGES_RATE_LIMIT || '120', 10),
 
   // Pagination
   maxPageSize: 100,

@@ -4,7 +4,32 @@ How retrieval quality is measured, what to do when numbers move, and the
 research log behind the May 2026 corpus rebuild that took specific-question
 recall from 62.5% → 100%.
 
-## Two benches, two jobs
+## Start here: the passage bench
+
+`npm run rag:bench:passages` hits `POST /api/guides/passages` (what the MCP
+`search_passages` tool calls) and scores whether a returned passage **contains
+the answer**, at rank ≤ 8 and rank ≤ 20. Answer patterns live in
+`ANSWER_PATTERNS` in `questions.ts`; baseline in
+`baselines/passage-answer.json`.
+
+This is the metric to tune retrieval against. The two older benches below score
+"a citation came from the right game", which a game-scoped search satisfies
+almost by construction: title recall read 39/40 while the end-to-end pass rate
+was 8/23, because the loss was in synthesis, not in finding the game.
+
+Baseline (2026-12-05, full 50k corpus, set=all, 24 questions):
+
+| | top 8 | top 20 |
+|---|---|---|
+| dev (15) | 11 (73%) | 14 (93%) |
+| holdout (9) | 8 (89%) | 9 (100%) |
+| all (24) | 19 (79%) | 23 (96%) |
+
+The gap between top 8 and top 20 is ranking, not coverage: the answer is in the
+candidate set and ranked too low. That is the case for a reranker or a larger
+`top_k`, before any re-chunk or re-embed.
+
+## Two older benches, two jobs
 
 | Bench | Endpoint | Measures | Use it for |
 |---|---|---|---|

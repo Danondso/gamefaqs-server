@@ -15,13 +15,15 @@ COPY src ./src
 RUN npm run mcp:bundle
 
 # --- Stage 2: install only the native dep (better-sqlite3) -----------------
-# Pin sourced from the workspace package.json so a version bump there flows
-# through automatically — no second hand-edited literal to drift.
+# Versions come from package-lock.json, not the caret ranges in package.json:
+# an unlocked install drifts to whatever is newest, and newer better-sqlite3
+# releases ship no prebuilt binary for Node 20 (the install then falls back to
+# a source build, which this slim image has no toolchain for).
 FROM node:20-bookworm-slim AS deps
 WORKDIR /app
-COPY package.json ./package.json.full
-RUN node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('./package.json.full','utf8'));fs.writeFileSync('./package.json',JSON.stringify({name:'gamefaqs-mcp-deps',version:'0.0.0',private:true,dependencies:{'better-sqlite3':p.dependencies['better-sqlite3'],'usearch':p.dependencies['usearch']}}))" \
- && rm package.json.full \
+COPY package-lock.json ./package-lock.full.json
+RUN node -e "const fs=require('fs');const l=JSON.parse(fs.readFileSync('./package-lock.full.json','utf8')).packages;const v=n=>l['node_modules/'+n].version;fs.writeFileSync('./package.json',JSON.stringify({name:'gamefaqs-mcp-deps',version:'0.0.0',private:true,dependencies:{'better-sqlite3':v('better-sqlite3'),'usearch':v('usearch')}}))" \
+ && rm package-lock.full.json \
  && npm install --omit=dev --no-audit --no-fund --no-package-lock \
  && rm -rf /root/.npm package.json \
  # Strip source-build artifacts; we only need the prebuilt .node binary + JS wrapper

@@ -5,15 +5,18 @@ import { config } from '../config';
 import type { IGameModel, GameFilters } from '../interfaces/IGameModel';
 import type { IGuideModel } from '../interfaces/IGuideModel';
 import type { Game } from '../types';
+import type { PassageSearchService } from '../services/PassageSearchService';
 
 export interface GamesRouterDeps {
   gameModel: IGameModel;
   guideModel: IGuideModel;
+  // Optional: enables GET /find (alias-aware title lookup with guide counts).
+  passageService?: PassageSearchService;
 }
 
 export function createGamesRouter(deps: GamesRouterDeps): Router {
   const router = Router();
-  const { gameModel, guideModel } = deps;
+  const { gameModel, guideModel, passageService } = deps;
 
   // GET /api/games - List all games (paginated, with optional filters)
   router.get('/', (req: Request, res: Response, next: NextFunction) => {
@@ -110,6 +113,29 @@ export function createGamesRouter(deps: GamesRouterDeps): Router {
     }
   });
 
+  // GET /api/games/find?q=... - Alias-aware game lookup for agent clients.
+  // Unlike /search (substring match), this understands numeral aliases and
+  // abbreviations ("ff7", "final fantasy 7" → Final Fantasy VII) and returns
+  // each match with its guide count, best match first.
+  router.get('/find', (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const query = req.query.q;
+      if (typeof query !== 'string' || query.trim().length === 0) {
+        res.status(400).json({ error: 'Search query is required' });
+        return;
+      }
+      if (!passageService) {
+        res.status(503).json({ error: 'Game lookup not configured' });
+        return;
+      }
+      const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 15));
+      const games = passageService.findGames(query, limit);
+      res.json({ data: games, query, total: games.length });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   // GET /api/games/:id - Get single game by ID
   router.get('/:id', (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
     try {
@@ -146,6 +172,7 @@ export function createGamesRouter(deps: GamesRouterDeps): Router {
         file_path: guide.file_path,
         game_id: guide.game_id,
         metadata: guide.metadata,
+        content_length: guide.content.length,
         created_at: guide.created_at,
         updated_at: guide.updated_at,
       }));

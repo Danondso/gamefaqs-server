@@ -210,7 +210,7 @@ node -e "console.log(require('crypto').randomUUID())"
 
 ### `/api/guides/answer` exposure
 
-`ADMIN_TOKEN` only gates `/api/admin/*`. `POST /api/guides/answer` is unauthenticated and triggers Ollama embedding + synthesis per request — both are GPU/CPU-expensive. The built-in sliding-window limiter (`ANSWER_RATE_LIMIT`, default 10/min/IP) is the only protection. Do **not** put this endpoint on the open internet without a reverse-proxy auth layer (basic auth, OAuth, or IP allowlist); a small botnet trivially exhausts per-IP limits and runs your Ollama bill / saturates the GPU. Same applies to MCP remote mode, which proxies through this endpoint.
+`ADMIN_TOKEN` only gates `/api/admin/*`. `POST /api/guides/answer` is unauthenticated and triggers Ollama embedding + synthesis per request — both are GPU/CPU-expensive. The built-in sliding-window limiter (`ANSWER_RATE_LIMIT`, default 10/min/IP) is the only protection. Do **not** put this endpoint on the open internet without a reverse-proxy auth layer (basic auth, OAuth, or IP allowlist); a small botnet trivially exhausts per-IP limits and runs your Ollama bill / saturates the GPU. MCP remote mode does not use this endpoint; it calls `POST /api/guides/passages` (embedding only, no synthesis), limited by `PASSAGES_RATE_LIMIT` (default 120/min/IP).
 
 ## Performance Notes
 
@@ -228,7 +228,18 @@ services:
 
 ## MCP Server
 
-An MCP (Model Context Protocol) server is included so AI assistants can search and read the archive directly. It exposes six tools: `search_guides`, `search_games`, `read_guide`, `get_game`, `browse_guides`, and `get_archive_stats`.
+An MCP (Model Context Protocol) server is included so AI assistants can search and read the archive directly. It is a retrieval server: it returns guide text and the calling model does the reasoning. There is no synthesis model in the MCP path.
+
+| Tool | Purpose |
+|---|---|
+| `search_passages` | The main tool. Ranked passages from inside the guides, returned in full with `guide_id` and character offset. Takes an optional `game` (title or id); without it the game is recognised from the query, or the whole archive is searched. |
+| `find_game` | Look up games by title, abbreviation or numeral (`ff7`, `final fantasy 7`), with guide counts. |
+| `list_guides` | The guides held for one game, longest first. |
+| `search_in_guide` | Find a phrase or terms inside one guide; returns excerpts with offsets. |
+| `read_guide` | Read a guide from a character offset. |
+| `browse_guides`, `get_archive_stats` | Enumerate by platform/tag; archive size and filter values. |
+
+`search_passages` needs the embedding model (`EMBEDDING_MODEL`) reachable through Ollama; the other tools do not.
 
 **Run modes:**
 

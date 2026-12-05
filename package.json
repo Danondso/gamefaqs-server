@@ -10,6 +10,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "rag:bench": "RAG_BENCH=1 RAG_BENCH_OUTPUT_FILE=bench-qa.txt RAG_BENCH_DELAY_MS=250 vitest run tests/benchmarks/rag-accuracy.test.ts --reporter=verbose --testTimeout=200000",
+    "rag:bench:passages": "RAG_BENCH=1 vitest run tests/benchmarks/passage-answer.test.ts --reporter=verbose --testTimeout=60000",
     "rag:bench:retrieval": "RAG_BENCH=1 vitest run tests/benchmarks/retrieval-recall.test.ts --reporter=verbose --testTimeout=60000",
     "chunks:validate": "ts-node src/tools/chunkValidationCli.ts",
     "docker:build": "docker build -t gamefaqs-server . && docker image prune -f",

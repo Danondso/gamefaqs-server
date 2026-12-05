@@ -11,6 +11,7 @@ import type { IGameModel } from '../../src/interfaces/IGameModel';
 import type { IInitService } from '../../src/interfaces/IInitService';
 import type { InitStatus } from '../../src/types';
 import type { AnswerService } from '../../src/services/AnswerService';
+import type { PassageSearchService } from '../../src/services/PassageSearchService';
 
 export interface TestAppDependencies {
   db: IDatabase;
@@ -18,6 +19,7 @@ export interface TestAppDependencies {
   gameModel: IGameModel;
   initService: IInitService;
   answerService?: AnswerService;
+  passageService?: PassageSearchService;
 }
 
 export interface TestAppResult {
@@ -65,6 +67,7 @@ export function createTestApp(overrides?: Partial<TestAppDependencies>): TestApp
     gameModel,
     initService,
     answerService: overrides?.answerService,
+    passageService: overrides?.passageService,
   };
 
   // Create Express app
@@ -75,8 +78,8 @@ export function createTestApp(overrides?: Partial<TestAppDependencies>): TestApp
   app.use(express.json());
 
   // Use the REAL route factories with injected dependencies
-  app.use('/api/guides', createGuidesRouter({ guideModel, answerService: deps.answerService }));
-  app.use('/api/games', createGamesRouter({ gameModel, guideModel }));
+  app.use('/api/guides', createGuidesRouter({ guideModel, answerService: deps.answerService, passageService: deps.passageService }));
+  app.use('/api/games', createGamesRouter({ gameModel, guideModel, passageService: deps.passageService }));
   app.use('/api/health', createHealthRouter({ guideModel, gameModel, initService }));
 
   // Error handler

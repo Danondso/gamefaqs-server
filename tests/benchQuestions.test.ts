@@ -9,6 +9,7 @@ import {
   checkTitleRecall,
   selectQuestions,
   ALL_QUESTIONS,
+  ANSWER_PATTERNS,
   RX_FF9,
   RX_MGS1,
   type BenchQuestion,
@@ -134,6 +135,13 @@ describe('selectQuestions', () => {
           `${q.question} has no title expectation`
         ).toBe(true);
       }
+    }
+  });
+
+  it('every answer pattern is keyed by an existing question', () => {
+    const texts = new Set(ALL_QUESTIONS.map(q => q.question));
+    for (const question of Object.keys(ANSWER_PATTERNS)) {
+      expect(texts.has(question), `ANSWER_PATTERNS key is not a question: ${question}`).toBe(true);
     }
   });
 

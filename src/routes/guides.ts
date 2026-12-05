@@ -5,6 +5,7 @@ import type { IGuideModel, GuideFilters } from '../interfaces/IGuideModel';
 import type { AnswerService } from '../services/AnswerService';
 import type { RetrievalService } from '../services/RetrievalService';
 import type { SessionContextService } from '../services/SessionContextService';
+import { GameNotFoundError, type PassageSearchService } from '../services/PassageSearchService';
 import { createSlidingWindowRateLimiter } from '../middleware/rateLimit';
 import { createAdminAuth } from '../middleware/adminAuth';
 
@@ -17,7 +18,13 @@ export interface GuidesRouterDeps {
   // Optional: enables POST /_debug_retrieve for diagnosing per-source
   // retrieval behavior. Route is gated behind ADMIN_TOKEN when set.
   retrievalService?: RetrievalService;
+  // Optional: enables POST /passages and GET /:id/search (the retrieval
+  // surface the MCP server proxies to). 503 when omitted.
+  passageService?: PassageSearchService;
 }
+
+const PASSAGES_MAX_TOP_K = 20;
+const PASSAGES_DEFAULT_TOP_K = 10;
 
 /**
  * Sanitize a string for use in Content-Disposition filename to prevent
@@ -91,7 +98,7 @@ function parseQuestionBody(req: Request, res: Response): ParsedQuestionBody | nu
 
 export function createGuidesRouter(deps: GuidesRouterDeps): Router {
   const router = Router();
-  const { guideModel, answerService, retrievalService, sessionContextService } = deps;
+  const { guideModel, answerService, retrievalService, sessionContextService, passageService } = deps;
 
   // Sliding-window rate limiter, scoped to /answer only (other guide endpoints
   // are unaffected). Per-router instance so each test app gets its own store.
@@ -208,6 +215,92 @@ export function createGuidesRouter(deps: GuidesRouterDeps): Router {
         }
         next(err);
       }
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // POST /api/guides/passages — ranked guide passages, returned in full, for
+  // agent clients that do their own reasoning (the MCP server). No synthesis
+  // and no refusal gate: `scope` reports which game(s) the search was limited
+  // to, or that it ran across the whole archive.
+  // Body: { query: string, game?: string (id or title), top_k?: 1..20 }
+  const passagesRateLimiter = createSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    max: config.passagesRateLimitPerMin,
+  });
+  router.post('/passages', passagesRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { query, game, top_k } = req.body ?? {};
+      if (typeof query !== 'string' || query.trim().length === 0) {
+        res.status(400).json({ error: 'query is required' });
+        return;
+      }
+      if (query.length > 1000) {
+        res.status(400).json({ error: 'query must be 1000 characters or fewer' });
+        return;
+      }
+      if (game !== undefined && typeof game !== 'string') {
+        res.status(400).json({ error: 'game must be a string (game id or title)' });
+        return;
+      }
+      let topK = PASSAGES_DEFAULT_TOP_K;
+      if (top_k !== undefined) {
+        if (typeof top_k !== 'number' || !Number.isInteger(top_k) || top_k < 1 || top_k > PASSAGES_MAX_TOP_K) {
+          res.status(400).json({ error: `top_k must be an integer between 1 and ${PASSAGES_MAX_TOP_K}` });
+          return;
+        }
+        topK = top_k;
+      }
+      if (!passageService) {
+        res.status(503).json({ error: 'Passage search not configured' });
+        return;
+      }
+      try {
+        res.json(await passageService.searchPassages({ query, game, topK }));
+      } catch (err: any) {
+        if (err instanceof GameNotFoundError) {
+          res.status(404).json({
+            error: err.message,
+            code: err.code,
+            suggestions: passageService.findGames(err.game.split(/\s+/)[0] ?? '', 5),
+          });
+          return;
+        }
+        const message = err?.message ?? '';
+        if (message.startsWith('Embedding API error') || message.includes('Embedding dim mismatch') || message === 'TIMEOUT') {
+          console.error(`[${new Date().toISOString()}] [Passages] embedding error: ${message}`);
+          res.status(503).json({ error: 'Embedding service unavailable' });
+          return;
+        }
+        next(err);
+      }
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // GET /api/guides/:id/search?q=...&limit=8 — find where a phrase or set of
+  // terms occurs inside one guide. Returns excerpts with character offsets
+  // usable as the start of a content read.
+  router.get('/:id/search', (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
+    try {
+      const q = req.query.q;
+      if (typeof q !== 'string' || q.trim().length === 0) {
+        res.status(400).json({ error: 'Search query is required' });
+        return;
+      }
+      if (!passageService) {
+        res.status(503).json({ error: 'Passage search not configured' });
+        return;
+      }
+      const limit = Math.min(20, Math.max(1, parseInt(req.query.limit as string) || 8));
+      const result = passageService.searchInGuide(req.params.id, q, limit);
+      if (!result) {
+        res.status(404).json({ error: 'Guide not found' });
+        return;
+      }
+      res.json(result);
     } catch (error) {
       next(error);
     }

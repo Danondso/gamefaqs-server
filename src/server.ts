@@ -22,7 +22,9 @@ import { createRateLimiter } from './middleware/rateLimit';
 
 // Routes
 import { createGuidesRouter } from './routes/guides';
-import gamesRouter from './routes/games';
+import { createGamesRouter } from './routes/games';
+import GameModel from './models/Game';
+import { PassageSearchService } from './services/PassageSearchService';
 import healthRouter from './routes/health';
 import adminRouter from './routes/admin';
 import aiRouter from './routes/ai';
@@ -58,6 +60,7 @@ async function main() {
   const refusalService = new ProductiveRefusalService();
   const sessionContextService = new SessionContextService();
   const answerService = new AnswerService({ retrievalService, synthesisService, extractionService, refusalService });
+  const passageService = new PassageSearchService({ db: Database, retrievalService, extractionService });
 
   // Create Express app
   const app = express();
@@ -122,10 +125,10 @@ async function main() {
   );
 
   // API Routes
-  app.use('/api/guides', createGuidesRouter({ guideModel: GuideModel, answerService, retrievalService, sessionContextService }));
+  app.use('/api/guides', createGuidesRouter({ guideModel: GuideModel, answerService, retrievalService, sessionContextService, passageService }));
   app.use('/api/guides/:guideId/bookmarks', bookmarksRouter);
   app.use('/api/guides/:guideId/notes', notesRouter);
-  app.use('/api/games', gamesRouter);
+  app.use('/api/games', createGamesRouter({ gameModel: GameModel, guideModel: GuideModel, passageService }));
   app.use('/api/health', healthRouter);
   // Rate limit admin routes (100 requests per minute per IP)
   app.use('/api/admin', createRateLimiter({ windowMs: 60_000, max: 100 }), adminRouter);

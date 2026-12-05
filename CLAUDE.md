@@ -41,7 +41,7 @@ npm run docker:mcp:build # Build MCP server Docker image (Dockerfile.mcp)
 
 **Routes (`src/routes/`)**: Express routers for `/api/health`, `/api/guides`, `/api/games`, `/api/admin`
 
-**MCP Server (`src/mcp-server.ts`)**: Separate stdio entry point exposing archive search/read tools to AI assistants. Has two modes selected by `GAMEFAQS_API_URL`: unset → opens local SQLite via `Database.initialize` and uses models directly; set → skips DB init and proxies all reads through the REST API of a running server. Both modes go through the same `ds*` wrapper functions so tool handlers stay mode-agnostic.
+**MCP Server (`src/mcp-server.ts`)**: Separate stdio entry point. It is a retrieval server with no synthesis model: `search_passages` returns ranked passages in full and the calling model reasons over them; `find_game`, `list_guides`, `search_in_guide` and `read_guide` let it resolve a game and read around a hit. All retrieval logic lives in `PassageSearchService` (game resolution from an id/title → extraction on the query → whole-archive search, never a refusal), shared with `POST /api/guides/passages`, `GET /api/guides/:id/search` and `GET /api/games/find`. Two modes selected by `GAMEFAQS_API_URL`: unset → opens local SQLite via `Database.initialize`; set → skips DB init and proxies through those REST endpoints. Both modes go through the same `ds*` wrapper functions so tool handlers stay mode-agnostic. `AnswerService`/`SynthesisService` remain for the REST `/answer` endpoint only.
 
 ### Key Patterns
 
@@ -100,6 +100,7 @@ ANN_SAVE_EVERY_GUIDES=100    # How often the indexer flushes the ANN file to dis
 
 - TypeScript strict mode enabled
 - Tests run via `npm test` (vitest, run-once) or `npm run test:watch`. Test layout: unit tests under `tests/`, integration tests under `tests/integration/`, RAG accuracy benchmarks under `tests/benchmarks/`.
+- The retrieval metric to tune against is `npm run rag:bench:passages` (answer-in-passage at rank ≤ 8 / ≤ 20 via `POST /api/guides/passages`, patterns in `ANSWER_PATTERNS`); the title-recall benches below only show a passage came from the right game.
 - RAG quality is tracked by two benches sharing one question set (`tests/benchmarks/questions.ts`, split `dev`/`holdout` — never tune against holdout): `npm run rag:bench:retrieval` (retrieval-only via `POST /api/guides/retrieve`, the tuning tool) and `npm run rag:bench` (end-to-end via `/answer`, the smoke check). Both gated behind `RAG_BENCH=1`. Canonical baselines live in `tests/benchmarks/baselines/` (schema v2: each stamps the corpus state from `/api/health/stats`; drift between baseline and live corpus demotes a run to informational instead of failing it). Per-corpus-state snapshots live under `tests/benchmarks/history/`. See `BENCHMARKING.md` for the full design.
 - Initialization downloads ~2.2GB, extracts to ~15GB, creates ~5-10GB database (needs ~30GB disk)
 - Admin panel at `/admin` shows real-time initialization progress via SSE
