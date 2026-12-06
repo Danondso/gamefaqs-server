@@ -113,13 +113,16 @@ type GameMatchResult = Layer1GamesFtsMatch;
 
 const EXCERPT_CHARS = 300;
 const FILTER_OVERFETCH = 5;
-// Over-fetch multiplier when a hard gameId filter is present. A gameId
-// confines results to a sliver of the corpus — even a LARGE game like FFX
-// holds ~0.5% of 2.6M chunks, so the generic 5× over-fetch (k=100) yields
-// ~0 in-game KNN hits and the post-hoc intersection starves to zero.
-// 50× (k=1000 at the default vecLimit) gives a 0.5%-of-corpus game ~5
-// expected hits; HNSW search at k=1000 is still single-digit ms.
-const GAMEID_FILTER_OVERFETCH = 50;
+// Over-fetch multiplier when a hard gameId filter is present. The ANN search
+// is global and the game filter is applied afterwards, so a game holding
+// ~0.5% of the corpus gets only ~0.5% of the K neighbours. Measured on the
+// live 2.6M-vector index over the 24 passage-bench questions:
+//   K=1000  (50×):  median 19 in-game hits, min 0; answer in vec top 8 16/24; 6ms
+//   K=5000  (250×): median 53 in-game hits, min 1; answer in vec top 8 18/24; 19ms
+//   K=20000 and K=100000: no further gain (75ms / 460ms)
+// 250× is where the curve flattens. The real fix is an exact search over the
+// game's own vectors; this only widens the net the post-filter draws from.
+const GAMEID_FILTER_OVERFETCH = 250;
 // Cap on how many tokens we forward to title-FTS after rarity filtering.
 // More than 3 tends to dilute the rare-token signal that we're trying to
 // preserve.

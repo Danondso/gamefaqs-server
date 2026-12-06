@@ -7,12 +7,15 @@ export const openApiSpec = {
   info: {
     title: 'GameFAQs Server API',
     description:
-      'REST API for the GameFAQs guide archive. Lists guides and games, full-text search, health checks, and admin status.',
-    version: '1.0.1',
+      'REST API for the GameFAQs guide archive. Lists guides and games, full-text search, health checks, and admin status.\n\n' +
+      'To answer a gameplay question, call `searchPassages` (POST /api/guides/passages): it returns ranked passages from inside the guides, in full. ' +
+      'Use `findGames` to check a title, `searchInGuide` to locate a phrase in one guide, and `readGuide` to read on from an offset.',
+    version: '1.1.0',
   },
   servers: [{ url: '/', description: 'Current host' }],
   tags: [
     { name: 'Health', description: 'Health and readiness checks' },
+    { name: 'Retrieval', description: 'Passage search for answering gameplay questions (what the MCP server uses)' },
     { name: 'Guides', description: 'GameFAQs guides (list, search, content)' },
     { name: 'Bookmarks', description: 'Bookmarks for guides' },
     { name: 'Notes', description: 'Notes for guides' },
@@ -97,6 +100,103 @@ export const openApiSpec = {
               },
             },
           },
+        },
+      },
+    },
+    '/api/guides/passages': {
+      post: {
+        tags: ['Retrieval'],
+        operationId: 'searchPassages',
+        summary: 'Search guide passages',
+        description:
+          'The main retrieval endpoint. Returns the passages most relevant to a question, in full, most relevant first. ' +
+          'No answer is generated: the caller reads the passages. Pass `game` when the game is known — a title is enough and makes results far more precise. ' +
+          'Without `game`, a game named in the query is recognised; failing that, every game is searched and `scope.kind` is `all_games`. ' +
+          'Each passage carries a `guide_id` and character `offset` for `readGuide`. Needs the embedding model to be reachable (503 otherwise). ' +
+          'Rate limited per IP (`PASSAGES_RATE_LIMIT`, default 120/min).',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PassageSearchRequest' },
+              examples: {
+                withGame: { summary: 'Game given by title', value: { query: 'how do I open the secret cow level', game: 'Diablo 2', top_k: 8 } },
+                queryOnly: { summary: 'Game recognised from the query', value: { query: 'How do I beat Psycho Mantis in Metal Gear Solid?' } },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Ranked passages',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/PassageSearchResult' } } },
+          },
+          '400': { description: 'Invalid body (missing query, bad top_k, non-string game)' },
+          '404': {
+            description: '`game` matched nothing. `suggestions` lists the closest titles.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    error: { type: 'string' },
+                    code: { type: 'string', enum: ['GAME_NOT_FOUND'] },
+                    suggestions: { type: 'array', items: { $ref: '#/components/schemas/GameMatch' } },
+                  },
+                },
+              },
+            },
+          },
+          '429': { description: 'Rate limit exceeded' },
+          '503': { description: 'Embedding service unavailable, or passage search not configured' },
+        },
+      },
+    },
+    '/api/guides/{id}/search': {
+      get: {
+        tags: ['Retrieval'],
+        operationId: 'searchInGuide',
+        summary: 'Find a phrase inside one guide',
+        description:
+          'Literal text search within a single guide. Tries the exact phrase first, then all terms within a few lines, then any term; `match` says which applied. ' +
+          'Returns excerpts with character offsets for `readGuide`. Use words the guide itself would use, not a question.',
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Guide id' },
+          { name: 'q', in: 'query', required: true, schema: { type: 'string' }, description: 'Phrase or terms, e.g. "Holy Glasses"' },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 8, minimum: 1, maximum: 20 }, description: 'Maximum excerpts' },
+        ],
+        responses: {
+          '200': {
+            description: 'Search result (`hits` is empty and `match` is `none` when nothing matched)',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/GuideSearchResult' } } },
+          },
+          '400': { description: 'Search query is required' },
+          '404': { description: 'Guide not found' },
+          '503': { description: 'Passage search not configured' },
+        },
+      },
+    },
+    '/api/guides/{id}/read': {
+      get: {
+        tags: ['Retrieval'],
+        operationId: 'readGuide',
+        summary: 'Read part of a guide',
+        description:
+          'Returns a window of the guide text starting at a character offset, extended to the end of its last line. ' +
+          'Use an `offset` from `searchPassages` or `searchInGuide` to read on from a hit; follow `next_offset` to continue. ' +
+          'Guides are long (tens of thousands of characters, occasionally millions), so prefer this to fetching the whole guide.',
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Guide id' },
+          { name: 'offset', in: 'query', schema: { type: 'integer', default: 0, minimum: 0 }, description: 'Character offset to start at' },
+          { name: 'length', in: 'query', schema: { type: 'integer', default: 8000, minimum: 1, maximum: 50000 }, description: 'Characters to return' },
+        ],
+        responses: {
+          '200': {
+            description: 'Guide text window',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/GuideReadResult' } } },
+          },
+          '400': { description: 'Invalid offset or length, or offset past the end of the guide' },
+          '404': { description: 'Guide not found' },
         },
       },
     },
@@ -374,6 +474,40 @@ export const openApiSpec = {
         responses: { '200': { description: 'OK' } },
       },
     },
+    '/api/games/find': {
+      get: {
+        tags: ['Retrieval'],
+        operationId: 'findGames',
+        summary: 'Find games by title, abbreviation or numeral',
+        description:
+          'Alias-aware game lookup: understands partial titles, abbreviations and numerals ("ff7", "final fantasy 7", "chrono trig"). ' +
+          'Returns each match with its platform and guide count, best match first. The same game is often listed once per platform. ' +
+          'Prefer this to /api/games/search, which is a plain substring match.',
+        parameters: [
+          { name: 'q', in: 'query', required: true, schema: { type: 'string' }, description: 'Game title or part of one' },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 15, minimum: 1, maximum: 50 } },
+        ],
+        responses: {
+          '200': {
+            description: 'Matching games',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    data: { type: 'array', items: { $ref: '#/components/schemas/GameMatch' } },
+                    query: { type: 'string' },
+                    total: { type: 'integer' },
+                  },
+                },
+              },
+            },
+          },
+          '400': { description: 'Search query is required' },
+          '503': { description: 'Game lookup not configured' },
+        },
+      },
+    },
     '/api/games/search': {
       get: {
         tags: ['Games'],
@@ -481,6 +615,97 @@ export const openApiSpec = {
   },
   components: {
     schemas: {
+      GameMatch: {
+        type: 'object',
+        required: ['id', 'title', 'platform', 'guide_count'],
+        properties: {
+          id: { type: 'string', description: 'Game id; accepted wherever a game is asked for' },
+          title: { type: 'string' },
+          platform: { type: 'string', nullable: true },
+          guide_count: { type: 'integer', description: 'Number of guides the archive holds for this game entry' },
+        },
+      },
+      PassageSearchRequest: {
+        type: 'object',
+        required: ['query'],
+        properties: {
+          query: { type: 'string', maxLength: 1000, description: 'What to look for, as a question or key terms. Name the specific boss, item, place or mechanic.' },
+          game: { type: 'string', description: 'Game to search within: a title ("Super Metroid", "final fantasy 7") or a game id. Strongly recommended.' },
+          top_k: { type: 'integer', minimum: 1, maximum: 20, default: 10, description: 'Number of passages (each roughly 400 tokens)' },
+        },
+      },
+      Passage: {
+        type: 'object',
+        required: ['guide_id', 'guide_title', 'chunk_index', 'offset', 'content', 'score'],
+        properties: {
+          guide_id: { type: 'string' },
+          guide_title: { type: 'string', description: 'Game title, with the guide author when known' },
+          game_id: { type: 'string', nullable: true },
+          game_title: { type: 'string', nullable: true },
+          chunk_index: { type: 'integer', description: 'Position of the passage within its guide' },
+          offset: { type: 'integer', nullable: true, description: 'Character offset of the passage in the guide, for readGuide. Null if it could not be located.' },
+          content: { type: 'string', description: 'Full passage text. Begins with a "Game: <title>" line added at indexing time.' },
+          score: { type: 'number', description: 'Fusion score; only meaningful for ordering within one response' },
+        },
+      },
+      PassageSearchResult: {
+        type: 'object',
+        required: ['passages', 'scope', 'timing_ms'],
+        properties: {
+          passages: { type: 'array', items: { $ref: '#/components/schemas/Passage' } },
+          scope: {
+            type: 'object',
+            description: 'What the search was limited to',
+            required: ['kind'],
+            properties: {
+              kind: { type: 'string', enum: ['game', 'all_games'] },
+              source: { type: 'string', enum: ['caller', 'query'], description: 'kind=game only: whether the game came from the `game` field or was recognised in the query' },
+              games: { type: 'array', items: { $ref: '#/components/schemas/GameMatch' }, description: 'kind=game only' },
+              reason: { type: 'string', description: 'kind=all_games only: why no game was recognised' },
+            },
+          },
+          timing_ms: {
+            type: 'object',
+            properties: { embed: { type: 'integer' }, retrieve: { type: 'integer' }, total: { type: 'integer' } },
+          },
+        },
+      },
+      GuideSearchResult: {
+        type: 'object',
+        required: ['guide_id', 'guide_title', 'total_length', 'match', 'total_hits', 'hits'],
+        properties: {
+          guide_id: { type: 'string' },
+          guide_title: { type: 'string' },
+          total_length: { type: 'integer', description: 'Guide length in characters' },
+          match: { type: 'string', enum: ['phrase', 'all_terms', 'any_term', 'none'], description: 'How the query matched' },
+          total_hits: { type: 'integer', description: 'Distinct places matched (may exceed hits.length)' },
+          hits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['offset', 'line', 'excerpt'],
+              properties: {
+                offset: { type: 'integer', description: 'Character offset of the excerpt start, for readGuide' },
+                line: { type: 'integer', description: '1-based line number of the match' },
+                excerpt: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+      GuideReadResult: {
+        type: 'object',
+        required: ['guide_id', 'title', 'offset', 'end', 'total_length', 'next_offset', 'content'],
+        properties: {
+          guide_id: { type: 'string' },
+          title: { type: 'string' },
+          offset: { type: 'integer' },
+          end: { type: 'integer', description: 'Offset just past the returned text' },
+          total_length: { type: 'integer' },
+          next_offset: { type: 'integer', nullable: true, description: 'Offset to continue from; null at the end of the guide' },
+          content: { type: 'string' },
+        },
+      },
       GuideSummary: {
         type: 'object',
         properties: {

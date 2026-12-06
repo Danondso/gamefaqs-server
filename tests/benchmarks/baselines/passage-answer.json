@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-05T23:30:48.523Z",
+  "generated_at": "2026-12-06T00:27:05.575Z",
   "question_set": "all",
   "corpus": {
     "guides": 50545,
@@ -18,7 +18,7 @@
     {
       "question": "How do I beat the Elite Four in Pokemon Red?",
       "set": "dev",
-      "rank": 2
+      "rank": 1
     },
     {
       "question": "How do I beat Krauser in Resident Evil 4?",
@@ -43,7 +43,7 @@
     {
       "question": "What weapon does Cloud start with?",
       "set": "dev",
-      "rank": 18
+      "rank": 19
     },
     {
       "question": "How many stars are in Super Mario 64?",
@@ -53,7 +53,7 @@
     {
       "question": "What is the max level in Diablo 2?",
       "set": "dev",
-      "rank": 9
+      "rank": 13
     },
     {
       "question": "How many Triforce shards are in Wind Waker?",
@@ -73,7 +73,7 @@
     {
       "question": "What's Aerith's last name?",
       "set": "dev",
-      "rank": null
+      "rank": 8
     },
     {
       "question": "What's the missingno glitch in Pokemon Red?",
@@ -83,7 +83,7 @@
     {
       "question": "What are the cheats for the weapon sets in GTA San Andreas?",
       "set": "dev",
-      "rank": 13
+      "rank": 19
     },
     {
       "question": "How do I beat Psycho Mantis in Metal Gear Solid?",
@@ -93,7 +93,7 @@
     {
       "question": "How do I get the Screw Attack in Super Metroid?",
       "set": "holdout",
-      "rank": 15
+      "rank": 17
     },
     {
       "question": "How do I get Super Sonic in Sonic the Hedgehog 2?",

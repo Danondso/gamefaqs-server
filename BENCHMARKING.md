@@ -17,13 +17,16 @@ This is the metric to tune retrieval against. The two older benches below score
 almost by construction: title recall read 39/40 while the end-to-end pass rate
 was 8/23, because the loss was in synthesis, not in finding the game.
 
-Baseline (2026-12-05, full 50k corpus, set=all, 24 questions):
+Baseline (2026-12-05, full 50k corpus, set=all, 24 questions), after widening
+the game-filtered vector search (`GAMEID_FILTER_OVERFETCH` 50 → 250):
 
 | | top 8 | top 20 |
 |---|---|---|
-| dev (15) | 11 (73%) | 14 (93%) |
+| dev (15) | 12 (80%) | 15 (100%) |
 | holdout (9) | 8 (89%) | 9 (100%) |
-| all (24) | 19 (79%) | 23 (96%) |
+| all (24) | 20 (83%) | 24 (100%) |
+
+Before that change: 19 (79%) / 23 (96%).
 
 The gap between top 8 and top 20 is ranking, not coverage: the answer is in the
 candidate set and ranked too low. That is the case for a reranker or a larger

@@ -445,6 +445,51 @@ export function createGuidesRouter(deps: GuidesRouterDeps): Router {
     }
   });
 
+  // GET /api/guides/:id/read?offset=0&length=8000 - Read part of a guide.
+  // Guides run to millions of characters, so agent clients read a window at
+  // an offset (from /passages or /:id/search) instead of the whole document.
+  // The window is extended to the end of its last line.
+  router.get('/:id/read', (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
+    try {
+      const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
+      const length = req.query.length === undefined ? 8000 : Number(req.query.length);
+      if (!Number.isInteger(offset) || offset < 0) {
+        res.status(400).json({ error: 'offset must be a non-negative integer' });
+        return;
+      }
+      if (!Number.isInteger(length) || length < 1 || length > 50000) {
+        res.status(400).json({ error: 'length must be an integer between 1 and 50000' });
+        return;
+      }
+      const guide = guideModel.findById(req.params.id);
+      if (!guide) {
+        res.status(404).json({ error: 'Guide not found' });
+        return;
+      }
+      const total = guide.content.length;
+      if (offset >= total && total > 0) {
+        res.status(400).json({ error: `offset ${offset} is past the end of the guide (${total} characters)` });
+        return;
+      }
+      let end = Math.min(offset + length, total);
+      if (end < total) {
+        const newline = guide.content.indexOf('\n', end);
+        end = newline === -1 ? total : newline + 1;
+      }
+      res.json({
+        guide_id: guide.id,
+        title: guide.title,
+        offset,
+        end,
+        total_length: total,
+        next_offset: end < total ? end : null,
+        content: guide.content.slice(offset, end),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   // GET /api/guides/:id/content - Get only guide content (for downloading)
   router.get('/:id/content', (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
     try {

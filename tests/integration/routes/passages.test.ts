@@ -138,6 +138,58 @@ describe('passage search routes', () => {
     });
   });
 
+  describe('GET /api/guides/:id/read', () => {
+    const content = 'line one\nline two is longer\nline three\n';
+    function appWithGuide() {
+      testApp = createTestApp();
+      const guide = testApp.deps.guideModel.create({ title: 'Test Guide', content, format: 'txt', file_path: '/tmp/t.txt' });
+      return { app: testApp.app, id: guide.id };
+    }
+
+    it('returns a window extended to the end of its line, with next_offset', async () => {
+      const { app, id } = appWithGuide();
+      const res = await request(app).get(`/api/guides/${id}/read`).query({ offset: 9, length: 4 });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        guide_id: id,
+        offset: 9,
+        end: 28,
+        total_length: content.length,
+        next_offset: 28,
+        content: 'line two is longer\n',
+      });
+    });
+
+    it('reads to the end and reports next_offset null', async () => {
+      const { app, id } = appWithGuide();
+      const res = await request(app).get(`/api/guides/${id}/read`).query({ offset: 28 });
+      expect(res.body.content).toBe('line three\n');
+      expect(res.body.next_offset).toBeNull();
+    });
+
+    it('rejects bad ranges and unknown guides', async () => {
+      const { app, id } = appWithGuide();
+      expect((await request(app).get(`/api/guides/${id}/read`).query({ offset: -1 })).status).toBe(400);
+      expect((await request(app).get(`/api/guides/${id}/read`).query({ length: 50001 })).status).toBe(400);
+      expect((await request(app).get(`/api/guides/${id}/read`).query({ offset: 9999 })).status).toBe(400);
+      expect((await request(app).get('/api/guides/nope/read')).status).toBe(404);
+    });
+  });
+
+  describe('OpenAPI spec', () => {
+    it('documents every retrieval endpoint with an operationId and resolvable schema refs', async () => {
+      const { openApiSpec } = await import('../../../src/openapi');
+      const paths = openApiSpec.paths as Record<string, Record<string, { operationId?: string }>>;
+      expect(paths['/api/guides/passages'].post.operationId).toBe('searchPassages');
+      expect(paths['/api/guides/{id}/search'].get.operationId).toBe('searchInGuide');
+      expect(paths['/api/guides/{id}/read'].get.operationId).toBe('readGuide');
+      expect(paths['/api/games/find'].get.operationId).toBe('findGames');
+      const schemas = openApiSpec.components.schemas as Record<string, unknown>;
+      const refs = JSON.stringify(openApiSpec).match(/#\/components\/schemas\/(\w+)/g) ?? [];
+      for (const ref of refs) expect(schemas[ref.split('/').pop()!], ref).toBeDefined();
+    });
+  });
+
   describe('GET /api/games/find', () => {
     it('returns matches with guide counts and is not captured by /:id', async () => {
       const app = appWith({
