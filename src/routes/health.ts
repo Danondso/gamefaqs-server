@@ -7,6 +7,7 @@ import type { IGuideModel } from '../interfaces/IGuideModel';
 import type { IGameModel } from '../interfaces/IGameModel';
 import type { IInitService } from '../interfaces/IInitService';
 import type { IDatabase } from '../interfaces/IDatabase';
+import { getEmbeddingDriftStatus } from '../services/EmbeddingDriftCheck';
 
 export interface HealthRouterDeps {
   guideModel: IGuideModel;
@@ -126,6 +127,9 @@ export function createHealthRouter(deps: HealthRouterDeps): Router {
           total: gameCount,
         },
         ...(corpus && { corpus }),
+        // Result of the startup check that the embedding model still matches
+        // the stored vectors; null until it has run.
+        embedding_check: getEmbeddingDriftStatus(),
         server: {
           uptime: process.uptime(),
           memory: process.memoryUsage(),

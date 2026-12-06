@@ -49,6 +49,9 @@ export const config = {
   // USearch i8 (recall@8 87% end-to-end vs the brute-force baseline,
   // p95 vec latency 7ms).
   annIndexPath: process.env.ANN_INDEX_PATH, // defaults to `${dbPath}.ann` if unset
+  // Flat int8 vector file by chunks.rowid, for exact game-scoped search and
+  // the embedding drift check. Defaults to `${dbPath}.vec` if unset.
+  vectorStorePath: process.env.VECTOR_STORE_PATH,
   annM: parseInt(process.env.ANN_M || '16', 10),
   annEfAdd: parseInt(process.env.ANN_EF_ADD || '200', 10),
   annEfSearch: parseInt(process.env.ANN_EF_SEARCH || '256', 10),

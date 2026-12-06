@@ -82,6 +82,10 @@ export interface TitleHit {
 type GameMatchConfidence = 'none' | 'low' | 'medium' | 'high';
 
 export type VectorSearchFn = (queryVector: Float32Array, k: number) => VectorHit[];
+// Exact vector search restricted to the given games. Returns null when it
+// cannot run (no stored vectors for these games), which sends the caller back
+// to post-filtering the global ANN results.
+export type GameVectorSearchFn = (queryVector: Float32Array, gameIds: string[], k: number) => VectorHit[] | null;
 export type FtsSearchFn = (query: string, limit: number) => FtsHit[];
 export type TitleSearchFn = (query: string, limit: number) => TitleHit[];
 // Returns the matched game_ids for a question. An empty result means "no
@@ -97,6 +101,7 @@ export interface RetrievalServiceOpts {
   rrfK?: number;
   // Test seams. If omitted, defaults wrap the ANN index / FTS5 SQL.
   vectorSearch?: VectorSearchFn;
+  gameVectorSearch?: GameVectorSearchFn;
   ftsSearch?: FtsSearchFn;
   titleSearch?: TitleSearchFn;
   gameMatch?: GameMatchFn;
@@ -123,6 +128,9 @@ const FILTER_OVERFETCH = 5;
 // 250× is where the curve flattens. The real fix is an exact search over the
 // game's own vectors; this only widens the net the post-filter draws from.
 const GAMEID_FILTER_OVERFETCH = 250;
+// How many exact in-game vector hits enter fusion when the flat vector store
+// can serve a game-scoped search.
+const GAME_VECTOR_LIMIT = 50;
 // Cap on how many tokens we forward to title-FTS after rarity filtering.
 // More than 3 tends to dilute the rare-token signal that we're trying to
 // preserve.
@@ -247,6 +255,7 @@ export class RetrievalService {
   private readonly titleLimit: number;
   private readonly rrfK: number;
   private readonly vectorSearch: VectorSearchFn;
+  private readonly gameVectorSearch: GameVectorSearchFn;
   private readonly ftsSearch: FtsSearchFn;
   private readonly titleSearch: TitleSearchFn;
   private readonly gameMatch: GameMatchFn;
@@ -261,6 +270,11 @@ export class RetrievalService {
     this.titleLimit = opts.titleLimit ?? 10;
     this.rrfK = opts.rrfK ?? 60;
     this.vectorSearch = opts.vectorSearch ?? this.defaultVectorSearch.bind(this);
+    // A caller that injects its own vectorSearch (tests) owns the vector
+    // source entirely; the store-backed game search only applies to the
+    // default wiring.
+    this.gameVectorSearch = opts.gameVectorSearch
+      ?? (opts.vectorSearch ? () => null : this.defaultGameVectorSearch.bind(this));
     this.ftsSearch = opts.ftsSearch ?? this.defaultFtsSearch.bind(this);
     this.titleSearch = opts.titleSearch ?? this.defaultTitleSearch.bind(this);
     this.gameMatch = opts.gameMatch ?? this.defaultGameMatch.bind(this);
@@ -464,7 +478,14 @@ export class RetrievalService {
     let titleHits: TitleHit[] = [];
 
     try {
-      vecHits = this.vectorSearch(queryVec, vecK);
+      // With a game filter, score the game's own vectors exactly. The global
+      // ANN only sees the game through whatever share of its top K happens to
+      // fall inside it, which measured as a median of 19 candidates (and
+      // sometimes none) for a single game.
+      const scoped = gameIdList.length > 0
+        ? this.gameVectorSearch(queryVec, gameIdList, GAME_VECTOR_LIMIT)
+        : null;
+      vecHits = scoped ?? this.vectorSearch(queryVec, vecK);
     } catch (err: any) {
       // ANN index missing or corrupt; fall back to FTS-only retrieval. The
       // operator should delete the .ann file and let the indexer re-embed
@@ -767,6 +788,55 @@ export class RetrievalService {
       if (chunk_id !== undefined) out.push({ chunk_id, distance: h.distance });
     }
     return out;
+  }
+
+  // Exact cosine search over every chunk of the given games, from the flat
+  // vector store. Brute force is the right tool at this size: the largest game
+  // is ~15k chunks.
+  private defaultGameVectorSearch(queryVec: Float32Array, gameIds: string[], k: number): VectorHit[] | null {
+    const store = this.db.vectorStore;
+    if (!store || !store.isOpen()) return null;
+    const rowids = this.gameChunkRowids(gameIds);
+    if (rowids.length === 0) return null;
+    const scored = store.topK(queryVec, rowids, k);
+    // No stored vectors for this game (index predates the store): fall back.
+    if (scored.length === 0) return null;
+    const placeholders = scored.map(() => '?').join(',');
+    const rows = this.db.query<{ rowid: number; chunk_id: string }>(
+      `SELECT rowid, id AS chunk_id FROM chunks WHERE rowid IN (${placeholders})`,
+      scored.map(s => s.rowid)
+    );
+    const byRowid = new Map(rows.map(r => [r.rowid, r.chunk_id]));
+    const out: VectorHit[] = [];
+    for (const s of scored) {
+      const chunk_id = byRowid.get(s.rowid);
+      if (chunk_id !== undefined) out.push({ chunk_id, distance: 1 - s.score });
+    }
+    return out;
+  }
+
+  private gameRowidCache = new Map<string, { rowids: number[]; at: number }>();
+
+  private gameChunkRowids(gameIds: string[]): number[] {
+    const all: number[] = [];
+    for (const gameId of gameIds) {
+      const cached = this.gameRowidCache.get(gameId);
+      if (cached && Date.now() - cached.at < 300_000) {
+        for (const r of cached.rowids) all.push(r);
+        continue;
+      }
+      const rowids = this.db
+        .query<{ rid: number }>(
+          `SELECT c.rowid AS rid FROM chunks c JOIN guides g ON g.id = c.guide_id WHERE g.game_id = ?`,
+          [gameId]
+        )
+        .map(r => r.rid);
+      // Bound the cache: rowid lists for a few hundred games is a few MB.
+      if (this.gameRowidCache.size >= 500) this.gameRowidCache.clear();
+      this.gameRowidCache.set(gameId, { rowids, at: Date.now() });
+      for (const r of rowids) all.push(r);
+    }
+    return all;
   }
 
   private defaultFtsSearch(query: string, limit: number): FtsHit[] {

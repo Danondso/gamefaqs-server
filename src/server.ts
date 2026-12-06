@@ -25,6 +25,7 @@ import { createGuidesRouter } from './routes/guides';
 import { createGamesRouter } from './routes/games';
 import GameModel from './models/Game';
 import { PassageSearchService } from './services/PassageSearchService';
+import { runEmbeddingDriftCheck } from './services/EmbeddingDriftCheck';
 import healthRouter from './routes/health';
 import adminRouter from './routes/admin';
 import aiRouter from './routes/ai';
@@ -176,6 +177,17 @@ async function main() {
     console.log(`[Server] API: http://${config.host}:${config.port}/api`);
     console.log(`[Server] ApiDocs routes: GET /api-docs/spec.json, GET /api-docs/, use /api-docs (serve), GET /api-docs (setup)`);
   });
+
+  // Check that the embedding model still produces the vectors the index
+  // holds. Runs once in the background; the result is exposed as
+  // `embedding_check` on /api/health/stats.
+  runEmbeddingDriftCheck(Database, embeddingService)
+    .then(result => {
+      const line = `[${new Date().toISOString()}] [EmbeddingCheck] ${result.status}: ${result.detail}`;
+      if (result.status === 'drift') console.error(line);
+      else console.log(line);
+    })
+    .catch(err => console.error(`[${new Date().toISOString()}] [EmbeddingCheck] failed:`, err.message));
 
   // Boot safety-net for the entity seed tables. Catches DBs that were
   // imported under an older code version (or migration-collapsed via the

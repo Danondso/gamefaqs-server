@@ -159,6 +159,7 @@ export class IndexingService {
       'SELECT rowid AS rowid, id AS id FROM chunks WHERE guide_id = ?'
     );
     const ann = this.db.annIndex;
+    const vectorStore = this.db.vectorStore;
 
     // Pipeline state. We always have at most one guide in the "embedding"
     // stage and one in the "loaded + chunked, waiting" stage. Loading the next
@@ -271,6 +272,9 @@ export class IndexingService {
               try { ann.remove(row.rowid); } catch (_e) { /* not in index — fine */ }
             }
           }
+          if (vectorStore) {
+            for (const row of existing) vectorStore.remove(row.rowid);
+          }
           deleteChunksStmt.run(guide.id);
         }
 
@@ -304,6 +308,13 @@ export class IndexingService {
       if (ann && insertedRowids.length > 0) {
         for (let i = 0; i < insertedRowids.length; i++) {
           ann.add(insertedRowids[i], vectors[i]);
+        }
+      }
+      // Mirror the vectors into the flat store (same failure semantics as the
+      // ANN: a miss leaves these chunks out of game-scoped vector search).
+      if (vectorStore && insertedRowids.length > 0) {
+        for (let i = 0; i < insertedRowids.length; i++) {
+          vectorStore.write(insertedRowids[i], vectors[i]);
         }
       }
     };
