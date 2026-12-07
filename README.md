@@ -226,6 +226,33 @@ services:
     mem_reservation: 512M
 ```
 
+## Moving to another machine (no GPU, no LLM)
+
+Indexing and embedding are done once, on a machine with a GPU. The result can
+be packaged and run anywhere Docker runs:
+
+```bash
+# On the machine that holds the indexed database:
+scripts/package-server.sh ./gamefaqs-package     # ~14 GB, takes ~10 minutes
+
+# Copy ./gamefaqs-package to the target machine, then there:
+./install.sh                                     # PORT=3000 ADMIN_TOKEN=... optional
+```
+
+The package holds the database, the search index, the container images, and
+the exact embedding model the index was built with. The target runs two
+containers: the API, and Ollama serving only `nomic-embed-text` on the CPU
+(274 MB; it turns each search question into a vector and generates no text).
+Nothing is downloaded, imported or re-embedded on the target. Measured on a
+test install: ~330 ms median per search, ~3.4 GB of memory for both containers.
+
+The model and Ollama version are pinned because a different build of the same
+model tag produces different vectors and quietly degrades search. `install.sh`
+finishes by checking this (`embedding_check` in `/api/health/stats`) and exits
+non-zero if the model does not match the index. `/api/guides/answer` (LLM
+synthesis) is not available on such a machine; the passage endpoints and the
+MCP server do not need it.
+
 ## MCP Server
 
 An MCP (Model Context Protocol) server is included so AI assistants can search and read the archive directly. It is a retrieval server: it returns guide text and the calling model does the reasoning. There is no synthesis model in the MCP path.

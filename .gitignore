@@ -48,3 +48,4 @@ Thumbs.db
 # Per-fix benchmark dumps from local iteration loops
 /benchmark-fix-*.txt
 /rag-bench-last-run.log
+/gamefaqs-package/
