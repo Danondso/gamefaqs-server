@@ -109,6 +109,28 @@ describe('VectorStore', () => {
     store.openReadWrite();
   });
 
+  it('drops a torn final write on reopen instead of refusing to open', () => {
+    store.write(1, unit(1));
+    store.write(2, unit(0, 1));
+    store.close();
+    fs.appendFileSync(file, Buffer.from([9, 9, 9])); // power loss mid-write of slot 3
+    store.openReadWrite();
+    expect(store.slots()).toBe(3);
+    expect(fs.statSync(file).size).toBe(3 * DIM);
+    expect(Array.from(store.read(2)!)).toEqual([0, 127, 0, 0, 0, 0, 0, 0]);
+    expect(store.read(3)).toBeNull();
+  });
+
+  it('still rejects a read-write open at the wrong dimension', () => {
+    store.write(1, unit(1, 2, 3, 4, 5, 6, 7, 8));
+    store.write(2, unit(8, 7, 6, 5, 4, 3, 2, 1));
+    store.close();
+    const wrong = new VectorStore({ file, dim: 5 });
+    expect(() => wrong.openReadWrite()).toThrow(/not a multiple of dim=5/);
+    expect(fs.statSync(file).size).toBe(3 * DIM); // untouched
+    store.openReadWrite();
+  });
+
   it('rejects vectors of the wrong dimension', () => {
     expect(() => store.write(1, new Float32Array(3))).toThrow(/dim 3 != 8/);
     expect(() => store.topK(new Float32Array(3), [1], 1)).toThrow(/dim 3 != 8/);

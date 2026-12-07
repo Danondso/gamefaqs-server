@@ -83,7 +83,19 @@ export class VectorStore {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     this.fd = fs.openSync(this.file, fs.existsSync(this.file) ? 'r+' : 'w+');
     this.writable = true;
-    this.assertWholeSlots();
+    // A write cut off by a crash or power loss leaves a partial last slot.
+    // It never held a complete vector, so drop it rather than refuse to open:
+    // the slot reads as missing and whoever was writing it writes it again.
+    const size = fs.fstatSync(this.fd).size;
+    const partial = size % this.dim;
+    if (partial !== 0) {
+      // Only the tail can be torn. A file that is mostly misaligned was
+      // written with another dimension, and truncating would hide that.
+      if (partial === size || !this.looksLikeThisDim(size - partial)) {
+        this.assertWholeSlots();
+      }
+      fs.ftruncateSync(this.fd, size - partial);
+    }
   }
 
   isOpen(): boolean {
@@ -177,6 +189,24 @@ export class VectorStore {
     if (this.fd === null || !this.writable) throw new Error('VectorStore is not open for writing');
     if (rowid < 0) throw new Error(`VectorStore: invalid rowid ${rowid}`);
     fs.writeSync(this.fd, vec, 0, this.dim, rowid * this.dim);
+  }
+
+  // Distinguishes "torn final write" from "file written with another
+  // dimension": stored vectors are unit length × 127, so the last complete
+  // slot, read at this dimension, has a norm near 127 (or is empty).
+  private looksLikeThisDim(wholeBytes: number): boolean {
+    if (wholeBytes < this.dim) return false;
+    const check = Math.min(4, Math.floor(wholeBytes / this.dim));
+    const buf = Buffer.alloc(this.dim);
+    for (let n = 1; n <= check; n++) {
+      fs.readSync(this.fd!, buf, 0, this.dim, wholeBytes - n * this.dim);
+      const view = new Int8Array(buf.buffer, buf.byteOffset, this.dim);
+      let sumSquares = 0;
+      for (let i = 0; i < this.dim; i++) sumSquares += view[i] * view[i];
+      const norm = Math.sqrt(sumSquares);
+      if (norm !== 0 && Math.abs(norm - SCALE) > SCALE * 0.1) return false;
+    }
+    return true;
   }
 
   // A file whose size is not a whole number of slots was written with a
