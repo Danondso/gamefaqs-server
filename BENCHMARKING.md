@@ -17,20 +17,45 @@ This is the metric to tune retrieval against. The two older benches below score
 almost by construction: title recall read 39/40 while the end-to-end pass rate
 was 8/23, because the loss was in synthesis, not in finding the game.
 
-Baseline (2026-12-05, full 50k corpus, set=all, 24 questions), after widening
-the game-filtered vector search (`GAMEID_FILTER_OVERFETCH` 50 → 250):
+Baseline (2026-12-06, full 50k corpus, set=all, 24 questions):
 
 | | top 8 | top 20 |
 |---|---|---|
-| dev (15) | 12 (80%) | 15 (100%) |
-| holdout (9) | 8 (89%) | 9 (100%) |
-| all (24) | 20 (83%) | 24 (100%) |
+| dev (15) | 15 (100%) | 15 (100%) |
+| holdout (9) | 9 (100%) | 9 (100%) |
+| all (24) | 24 (100%) | 24 (100%) |
 
-Before that change: 19 (79%) / 23 (96%).
+How it got there (same questions and answer patterns throughout):
 
-The gap between top 8 and top 20 is ranking, not coverage: the answer is in the
-candidate set and ranked too low. That is the case for a reranker or a larger
-`top_k`, before any re-chunk or re-embed.
+| State | top 3 | top 8 | top 20 |
+|---|---|---|---|
+| May index, global ANN post-filtered to the game | 17 | 20 | 24 |
+| Re-embedded + exact game-scoped vector search, equal-k fusion | 17 | 21 | 23 |
+| Same, vector source at k=10 and limited to 14 hits | 21 | 24 | 24 |
+
+Three things were wrong, in order of effect:
+
+1. **The stored vectors no longer matched the embedding model.** Re-embedding a
+   stored chunk and searching for it found the chunk itself only 44% of the
+   time (median cosine distance to itself 0.19; an intact index gives 0). No
+   input variant reproduced the stored vectors; the likeliest cause is that the
+   `nomic-embed-text` build Ollama serves changed between May and December.
+   Fixed by `npm run reembed`; `EmbeddingDriftCheck` now reports this at
+   startup.
+2. **A game filter starved the vector source.** The ANN was searched globally
+   and filtered afterwards, leaving a median of 19 in-game candidates (min 0)
+   at K=1000. Fixed by exact search over the game's vectors (`VectorStore`).
+3. **Equal-weight fusion let keyword agreement outrank exact vector hits.**
+   Tuned on dev only: `RAG_GAME_VEC_RRF_K=10`, `RAG_GAME_VEC_LIMIT=14`.
+   Holdout moved 8 → 9 of 9 with it.
+
+This set is now saturated: it cannot show further gains, and with 24 questions
+one question is four points. The next retrieval work should start by adding
+harder questions (see "Adding new questions"). Measured and NOT worth doing on
+this evidence: swapping the embedder (`bge-m3` 21/24, `qwen3-embedding:0.6b`
+20/24, `embeddinggemma-2:270m` 22/24 against nomic's 23/24 in exact in-game
+search), a cross-encoder reranker over the top 60 (no change), and the
+type-aware chunker with line endings fixed (20/24, with 1.9× the chunks).
 
 ## Two older benches, two jobs
 

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-06T00:27:05.575Z",
+  "generated_at": "2026-12-07T01:29:54.552Z",
   "question_set": "all",
   "corpus": {
     "guides": 50545,
@@ -13,7 +13,7 @@
     {
       "question": "How do I get the Master Sword in Ocarina of Time?",
       "set": "dev",
-      "rank": 2
+      "rank": 1
     },
     {
       "question": "How do I beat the Elite Four in Pokemon Red?",
@@ -23,37 +23,37 @@
     {
       "question": "How do I beat Krauser in Resident Evil 4?",
       "set": "dev",
-      "rank": 4
+      "rank": 1
     },
     {
       "question": "How do I find the inverted castle in Castlevania Symphony of the Night?",
       "set": "dev",
-      "rank": 1
+      "rank": 2
     },
     {
       "question": "How do I get to the secret cow level in Diablo 2?",
       "set": "dev",
-      "rank": 1
+      "rank": 3
     },
     {
       "question": "Who's the first enemy I fight in Final Fantasy X?",
       "set": "dev",
-      "rank": 1
+      "rank": 3
     },
     {
       "question": "What weapon does Cloud start with?",
       "set": "dev",
-      "rank": 19
+      "rank": 1
     },
     {
       "question": "How many stars are in Super Mario 64?",
       "set": "dev",
-      "rank": 1
+      "rank": 6
     },
     {
       "question": "What is the max level in Diablo 2?",
       "set": "dev",
-      "rank": 13
+      "rank": 1
     },
     {
       "question": "How many Triforce shards are in Wind Waker?",
@@ -63,27 +63,27 @@
     {
       "question": "Why did Sephiroth burn down Nibelheim?",
       "set": "dev",
-      "rank": 2
+      "rank": 1
     },
     {
       "question": "Who is Solid Snake's father?",
       "set": "dev",
-      "rank": 2
+      "rank": 1
     },
     {
       "question": "What's Aerith's last name?",
       "set": "dev",
-      "rank": 8
+      "rank": 4
     },
     {
       "question": "What's the missingno glitch in Pokemon Red?",
       "set": "dev",
-      "rank": 3
+      "rank": 6
     },
     {
       "question": "What are the cheats for the weapon sets in GTA San Andreas?",
       "set": "dev",
-      "rank": 19
+      "rank": 1
     },
     {
       "question": "How do I beat Psycho Mantis in Metal Gear Solid?",
@@ -93,22 +93,22 @@
     {
       "question": "How do I get the Screw Attack in Super Metroid?",
       "set": "holdout",
-      "rank": 17
+      "rank": 2
     },
     {
       "question": "How do I get Super Sonic in Sonic the Hedgehog 2?",
       "set": "holdout",
-      "rank": 2
+      "rank": 1
     },
     {
       "question": "How do I beat Giygas in Earthbound?",
       "set": "holdout",
-      "rank": 2
+      "rank": 1
     },
     {
       "question": "How many Jiggies are in Banjo-Kazooie?",
       "set": "holdout",
-      "rank": 6
+      "rank": 1
     },
     {
       "question": "Where do I find the Great Knife in Silent Hill 2?",
@@ -118,7 +118,7 @@
     {
       "question": "How do I get Excalibur II in Final Fantasy IX?",
       "set": "holdout",
-      "rank": 2
+      "rank": 1
     },
     {
       "question": "How do I wake the Wind Fish in Link's Awakening?",
@@ -128,7 +128,7 @@
     {
       "question": "What order should I fight the Robot Masters in Mega Man 2?",
       "set": "holdout",
-      "rank": 3
+      "rank": 1
     }
   ]
 }

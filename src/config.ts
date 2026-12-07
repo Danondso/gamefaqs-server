@@ -60,6 +60,17 @@ export const config = {
   // crash-recovery loss bounded to ~100 guides without pegging IO.
   annSaveEveryGuides: parseInt(process.env.ANN_SAVE_EVERY_GUIDES || '100', 10),
   ragTopK: parseInt(process.env.RAG_TOP_K || '8', 10),
+  // Fusion of the exact game-scoped vector hits with the keyword sources.
+  // Weighted reciprocal-rank: weight / (k + rank). See BENCHMARKING.md for the
+  // sweep behind the defaults.
+  // k=10 (vs 60 for the keyword sources) makes the exact vector ranking the
+  // backbone of the result and keyword agreement a local re-ordering: on its
+  // own the exact search put 23/24 bench answers in the top 8, and equal-k
+  // fusion with BM25 dragged that to 21. The limit of 14 leaves the tail of a
+  // 20-passage response to keyword-only hits.
+  ragGameVecLimit: parseInt(process.env.RAG_GAME_VEC_LIMIT || '14', 10),
+  ragGameVecWeight: parseFloat(process.env.RAG_GAME_VEC_WEIGHT || '1'),
+  ragGameVecRrfK: parseInt(process.env.RAG_GAME_VEC_RRF_K || '10', 10),
   answerRateLimitPerMin: parseInt(process.env.ANSWER_RATE_LIMIT || '10', 10),
   passagesRateLimitPerMin: parseInt(process.env.PASSAGES_RATE_LIMIT || '120', 10),
 

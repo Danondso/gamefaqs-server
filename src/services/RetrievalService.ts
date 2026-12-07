@@ -24,6 +24,7 @@
 //   6. Hydrate to Citation[] in one round trip.
 
 import { performance } from 'perf_hooks';
+import { config } from '../config';
 import type { IDatabase } from '../interfaces/IDatabase';
 import type { EmbeddingService } from './EmbeddingService';
 
@@ -128,9 +129,6 @@ const FILTER_OVERFETCH = 5;
 // 250× is where the curve flattens. The real fix is an exact search over the
 // game's own vectors; this only widens the net the post-filter draws from.
 const GAMEID_FILTER_OVERFETCH = 250;
-// How many exact in-game vector hits enter fusion when the flat vector store
-// can serve a game-scoped search.
-const GAME_VECTOR_LIMIT = 50;
 // Cap on how many tokens we forward to title-FTS after rarity filtering.
 // More than 3 tends to dilute the rare-token signal that we're trying to
 // preserve.
@@ -474,6 +472,9 @@ export class RetrievalService {
 
     const tRetrieveStart = now();
     let vecHits: VectorHit[] = [];
+    // True when vecHits came from the exact game-scoped search rather than
+    // post-filtered ANN results; fusion weights the two differently.
+    let vecIsExact = false;
     let ftsHits: FtsHit[] = [];
     let titleHits: TitleHit[] = [];
 
@@ -483,8 +484,9 @@ export class RetrievalService {
       // fall inside it, which measured as a median of 19 candidates (and
       // sometimes none) for a single game.
       const scoped = gameIdList.length > 0
-        ? this.gameVectorSearch(queryVec, gameIdList, GAME_VECTOR_LIMIT)
+        ? this.gameVectorSearch(queryVec, gameIdList, config.ragGameVecLimit)
         : null;
+      vecIsExact = scoped !== null;
       vecHits = scoped ?? this.vectorSearch(queryVec, vecK);
     } catch (err: any) {
       // ANN index missing or corrupt; fall back to FTS-only retrieval. The
@@ -621,8 +623,10 @@ export class RetrievalService {
     // RRF fusion. Rank within each list (1-indexed) is its position after
     // filtering — preserves original ordering of the pre-filter result.
     const scores = new Map<string, number>();
+    const vecWeight = vecIsExact ? config.ragGameVecWeight : 1;
+    const vecK0 = vecIsExact ? config.ragGameVecRrfK : this.rrfK;
     filteredVec.forEach((h, i) => {
-      scores.set(h.chunk_id, (scores.get(h.chunk_id) ?? 0) + 1 / (this.rrfK + (i + 1)));
+      scores.set(h.chunk_id, (scores.get(h.chunk_id) ?? 0) + vecWeight / (vecK0 + (i + 1)));
     });
     filteredFts.forEach((h, i) => {
       scores.set(h.chunk_id, (scores.get(h.chunk_id) ?? 0) + 1 / (this.rrfK + (i + 1)));

@@ -602,7 +602,8 @@ export const ANSWER_PATTERNS: Record<string, RegExp> = {
   "Who's the first enemy I fight in Final Fantasy X?": /sinscale/i,
   'What weapon does Cloud start with?': /buster sword/i,
   'How many stars are in Super Mario 64?': /\b120\s+(power\s+)?stars/i,
-  'What is the max level in Diablo 2?': /level\s+99|\b99th level|lvl\.?\s*99/i,
+  // "levels go up to 99" is how the top-ranked guide phrases it.
+  'What is the max level in Diablo 2?': /level\s+99|\b99th level|lvl\.?\s*99|levels?\s+(?:go|goes)\s+up\s+to\s+99/i,
   'How many Triforce shards are in Wind Waker?': /\b(8|eight)\s+(triforce\s+)?(shards|charts|pieces)/i,
   'Why did Sephiroth burn down Nibelheim?': /jenova/i,
   "Who is Solid Snake's father?": /big boss/i,
