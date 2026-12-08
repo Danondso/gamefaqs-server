@@ -10,6 +10,7 @@ import GameModel from '../models/Game';
 import Database from '../database/database';
 import { config } from '../config';
 import type { GuideMetadata, Guide } from '../types';
+import { createAdminAuth } from '../middleware/adminAuth';
 
 const router = Router();
 
@@ -94,34 +95,9 @@ const loginPageHtml = `
 </html>
 `;
 
-// Admin authentication middleware (optional)
-const adminAuth = (req: Request, res: Response, next: NextFunction) => {
-  if (!config.adminToken) {
-    next();
-    return;
-  }
-
-  const token = req.headers.authorization?.replace('Bearer ', '') || (req.query.token as string);
-
-  if (token === config.adminToken) {
-    next();
-    return;
-  }
-
-  // No valid token: for panel HTML request, show login page instead of 401
-  const isPanelRequest = req.method === 'GET' && (req.path === '/panel' || req.path === '/');
-  const wantsHtml = req.accepts('html') || !req.accepts('json');
-  if (isPanelRequest && wantsHtml) {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.status(200).send(loginPageHtml);
-    return;
-  }
-
-  res.status(401).json({ error: 'Unauthorized' });
-};
-
-// Apply auth to all admin routes
-router.use(adminAuth);
+// Apply auth to all admin routes. Panel-style fallback: unauthenticated GETs
+// to '/' or '/panel' receive the login HTML instead of a 401.
+router.use(createAdminAuth({ panelLoginHtml: loginPageHtml }));
 
 // GET /api/admin/status - Get detailed server status
 router.get('/status', (req: Request, res: Response, next: NextFunction) => {

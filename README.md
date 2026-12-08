@@ -72,8 +72,7 @@ ADMIN_TOKEN=                  # Token to protect admin panel (empty = open acces
 # Ollama AI Integration (optional)
 OLLAMA_HOST=http://localhost:11434
 OLLAMA_MODEL=qwen3:latest        # Default model for general AI features
-SYNTHESIS_MODEL=qwen3:1.7b       # Model that synthesizes /api/guides/answer responses
-                                 # (smaller = faster; trades some refusal discipline on edge cases)
+SYNTHESIS_MODEL=qwen3:30b-a3b-instruct-2507-q4_K_M   # /api/guides/answer synthesis (Qwen3 MoE instruct, Q4_K_M)
 
 # MCP Server (optional)
 GAMEFAQS_API_URL=             # If set, MCP server proxies to this REST API instead of opening the local DB
@@ -184,10 +183,10 @@ docker run -d -p 11434:11434 --name ollama ollama/ollama
 
 # Pull the default models
 docker exec ollama ollama pull qwen3:latest    # OLLAMA_MODEL — metadata / general use
-docker exec ollama ollama pull qwen3:1.7b      # SYNTHESIS_MODEL — answer synthesis
+docker exec ollama ollama pull qwen3:30b-a3b-instruct-2507-q4_K_M   # SYNTHESIS_MODEL — answer synthesis
 ```
 
-The synthesis model defaults to `qwen3:1.7b` because it lands ~40% faster synth latency at the same retrieval recall as larger variants. It's slightly more eager to answer when it shouldn't (trick / unanswerable questions get worse refusal discipline) — acceptable for a guide-archive Q&A tool where real questions name the game and want a direct answer. Bump to `qwen3:8b` via `SYNTHESIS_MODEL` if refusal discipline matters more than latency.
+The synthesis default in `docker-compose.yml` and `src/config.ts` is `qwen3:30b-a3b-instruct-2507-q4_K_M`. Override via `SYNTHESIS_MODEL`. Synthesis always runs at `temperature: 0, seed: 42` for deterministic output.
 
 ## Admin Panel Security
 
@@ -211,7 +210,7 @@ node -e "console.log(require('crypto').randomUUID())"
 
 ### `/api/guides/answer` exposure
 
-`ADMIN_TOKEN` only gates `/api/admin/*`. `POST /api/guides/answer` is unauthenticated and triggers Ollama embedding + synthesis per request — both are GPU/CPU-expensive. The built-in sliding-window limiter (`ANSWER_RATE_LIMIT`, default 10/min/IP) is the only protection. Do **not** put this endpoint on the open internet without a reverse-proxy auth layer (basic auth, OAuth, or IP allowlist); a small botnet trivially exhausts per-IP limits and runs your Ollama bill / saturates the GPU. Same applies to MCP remote mode, which proxies through this endpoint.
+`ADMIN_TOKEN` only gates `/api/admin/*`. `POST /api/guides/answer` is unauthenticated and triggers Ollama embedding + synthesis per request — both are GPU/CPU-expensive. The built-in sliding-window limiter (`ANSWER_RATE_LIMIT`, default 10/min/IP) is the only protection. Do **not** put this endpoint on the open internet without a reverse-proxy auth layer (basic auth, OAuth, or IP allowlist); a small botnet trivially exhausts per-IP limits and runs your Ollama bill / saturates the GPU. MCP remote mode does not use this endpoint; it calls `POST /api/guides/passages` (embedding only, no synthesis), limited by `PASSAGES_RATE_LIMIT` (default 120/min/IP).
 
 ## Performance Notes
 
@@ -227,9 +226,47 @@ services:
     mem_reservation: 512M
 ```
 
+## Moving to another machine (no GPU, no LLM)
+
+Indexing and embedding are done once, on a machine with a GPU. The result can
+be packaged and run anywhere Docker runs:
+
+```bash
+# On the machine that holds the indexed database:
+scripts/package-server.sh ./gamefaqs-package     # ~14 GB, takes ~10 minutes
+
+# Copy ./gamefaqs-package to the target machine, then there:
+./install.sh                                     # PORT=3000 ADMIN_TOKEN=... optional
+```
+
+The package holds the database, the search index, the container images, and
+the exact embedding model the index was built with. The target runs two
+containers: the API, and Ollama serving only `nomic-embed-text` on the CPU
+(274 MB; it turns each search question into a vector and generates no text).
+Nothing is downloaded, imported or re-embedded on the target. Measured on a
+test install: ~330 ms median per search, ~3.4 GB of memory for both containers.
+
+The model and Ollama version are pinned because a different build of the same
+model tag produces different vectors and quietly degrades search. `install.sh`
+finishes by checking this (`embedding_check` in `/api/health/stats`) and exits
+non-zero if the model does not match the index. `/api/guides/answer` (LLM
+synthesis) is not available on such a machine; the passage endpoints and the
+MCP server do not need it.
+
 ## MCP Server
 
-An MCP (Model Context Protocol) server is included so AI assistants can search and read the archive directly. It exposes six tools: `search_guides`, `search_games`, `read_guide`, `get_game`, `browse_guides`, and `get_archive_stats`.
+An MCP (Model Context Protocol) server is included so AI assistants can search and read the archive directly. It is a retrieval server: it returns guide text and the calling model does the reasoning. There is no synthesis model in the MCP path.
+
+| Tool | Purpose |
+|---|---|
+| `search_passages` | The main tool. Ranked passages from inside the guides, returned in full with `guide_id` and character offset. Takes an optional `game` (title or id); without it the game is recognised from the query, or the whole archive is searched. |
+| `find_game` | Look up games by title, abbreviation or numeral (`ff7`, `final fantasy 7`), with guide counts. |
+| `list_guides` | The guides held for one game, longest first. |
+| `search_in_guide` | Find a phrase or terms inside one guide; returns excerpts with offsets. |
+| `read_guide` | Read a guide from a character offset. |
+| `browse_guides`, `get_archive_stats` | Enumerate by platform/tag; archive size and filter values. |
+
+`search_passages` needs the embedding model (`EMBEDDING_MODEL`) reachable through Ollama; the other tools do not.
 
 **Run modes:**
 

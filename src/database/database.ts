@@ -6,10 +6,12 @@ import { runMigrations } from './migrations';
 import type { IDatabase } from '../interfaces/IDatabase';
 import { config } from '../config';
 import { AnnIndex } from '../services/AnnIndex';
+import { VectorStore } from '../services/VectorStore';
 
 export class DatabaseService implements IDatabase {
   private db: Database.Database | null = null;
   annIndex: AnnIndex | null = null;
+  vectorStore: VectorStore | null = null;
 
   initialize(dbPath: string): void {
     // Ensure directory exists
@@ -68,6 +70,15 @@ export class DatabaseService implements IDatabase {
       console.log(`[Database] ANN index file missing at ${file}; starting empty (indexer will populate)`);
     }
     this.annIndex = ann;
+
+    // The flat vector store sits beside the ANN file. It is created on demand
+    // once there is an ANN to pair with: opening it empty next to a populated
+    // ANN is fine (those chunks read as "no vector" and game-scoped search
+    // falls back to the ANN), and new chunks are written to both.
+    const store = new VectorStore({ file: config.vectorStorePath || `${dbPath}.vec`, dim: config.embeddingDim });
+    store.openReadWrite();
+    this.vectorStore = store;
+    console.log(`[Database] Vector store ${store.getFile()} (${store.slots().toLocaleString()} slots)`);
   }
 
   initializeInMemory(): void {
@@ -139,6 +150,14 @@ export class DatabaseService implements IDatabase {
         console.error('[Database] ANN save on close failed:', err.message);
       }
       this.annIndex = null;
+    }
+    if (this.vectorStore) {
+      try {
+        this.vectorStore.close();
+      } catch (err: any) {
+        console.error('[Database] vector store close failed:', err.message);
+      }
+      this.vectorStore = null;
     }
     if (this.db) {
       this.db.close();

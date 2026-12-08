@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { AnnIndex } from '../services/AnnIndex';
+import type { VectorStore } from '../services/VectorStore';
 
 export interface IDatabase {
   initialize(dbPath: string): void;
@@ -14,4 +15,8 @@ export interface IDatabase {
   // on the production path (the server refuses to start if usearch fails to
   // load, since vector retrieval is not optional).
   annIndex: AnnIndex | null;
+  // Flat vector file by chunks.rowid. Null when the file does not exist yet
+  // (an index built before the store was introduced) — game-scoped search then
+  // falls back to post-filtering ANN results.
+  vectorStore: VectorStore | null;
 }

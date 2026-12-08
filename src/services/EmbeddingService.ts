@@ -13,6 +13,9 @@ export interface EmbeddingServiceOpts {
   host: string;
   model: string;
   dim: number;
+  /** Ollama runtime options sent with every request (e.g. `{ num_gpu: 99 }`
+   *  to force the GPU when a CPU-pinned tag of the same weights is loaded). */
+  options?: Record<string, unknown>;
 }
 
 export interface EmbeddingAvailability {
@@ -126,7 +129,11 @@ export class EmbeddingService {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: this.opts.model, input: inputs }),
+        body: JSON.stringify({
+          model: this.opts.model,
+          input: inputs,
+          ...(this.opts.options && { options: this.opts.options }),
+        }),
       },
       timeoutMs
     );

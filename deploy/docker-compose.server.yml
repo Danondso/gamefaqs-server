@@ -1,0 +1,60 @@
+# Self-contained GameFAQs server for a machine with no GPU and no LLM.
+#
+# Two containers:
+#   ollama           - serves ONLY the small embedding model (nomic-embed-text,
+#                      274 MB, CPU). It turns each search question into a
+#                      vector; nothing generates text. Not exposed outside the
+#                      compose network.
+#   gamefaqs-server  - the REST API. Reads the pre-built database and search
+#                      index from the gamefaqs-data volume; it never downloads,
+#                      imports or indexes on this machine.
+#
+# Both volumes are filled by install.sh from a package made with
+# scripts/package-server.sh. The Ollama version and the model files are pinned
+# to the ones the index was embedded with: a different build of the same model
+# tag produces different vectors and silently degrades search. The server
+# checks this at startup (`embedding_check` in /api/health/stats).
+
+services:
+  ollama:
+    image: ollama/ollama:${OLLAMA_VERSION:?set by install.sh}
+    container_name: ${VOLUME_PREFIX:-gamefaqs}-ollama
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+    environment:
+      # Keep the embedding model loaded; reloading it costs ~1s per search.
+      - OLLAMA_KEEP_ALIVE=24h
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  gamefaqs-server:
+    image: gamefaqs-server:packaged
+    container_name: ${VOLUME_PREFIX:-gamefaqs}-server
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - gamefaqs-data:/data/db
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DB_PATH=/data/db/gamefaqs.db
+      - TEMP_DIR=/tmp/gamefaqs
+      - OLLAMA_HOST=http://ollama:11434
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-nomic-embed-text}
+      # Protects /admin and /api/admin/*. Leave empty for open access.
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - PASSAGES_RATE_LIMIT=${PASSAGES_RATE_LIMIT:-120}
+
+volumes:
+  gamefaqs-data:
+    name: ${VOLUME_PREFIX:-gamefaqs}-data
+  ollama-models:
+    name: ${VOLUME_PREFIX:-gamefaqs}-ollama-models

@@ -3,10 +3,14 @@ import swaggerUi from 'swagger-ui-express';
 import { config } from './config';
 import Database from './database/database';
 import InitService from './services/InitService';
+import { needsSeed, seedAll } from './services/EntitySeedService';
 import { EmbeddingService } from './services/EmbeddingService';
 import { SynthesisService } from './services/SynthesisService';
 import { RetrievalService } from './services/RetrievalService';
 import { AnswerService } from './services/AnswerService';
+import { GameExtractionService } from './services/GameExtractionService';
+import { ProductiveRefusalService } from './services/ProductiveRefusalService';
+import { SessionContextService } from './services/SessionContextService';
 import GuideModel from './models/Guide';
 import { openApiSpec } from './openapi';
 
@@ -18,7 +22,10 @@ import { createRateLimiter } from './middleware/rateLimit';
 
 // Routes
 import { createGuidesRouter } from './routes/guides';
-import gamesRouter from './routes/games';
+import { createGamesRouter } from './routes/games';
+import GameModel from './models/Game';
+import { PassageSearchService } from './services/PassageSearchService';
+import { runEmbeddingDriftCheck } from './services/EmbeddingDriftCheck';
 import healthRouter from './routes/health';
 import adminRouter from './routes/admin';
 import aiRouter from './routes/ai';
@@ -50,7 +57,11 @@ async function main() {
     db: Database,
     embeddingService,
   });
-  const answerService = new AnswerService({ retrievalService, synthesisService });
+  const extractionService = new GameExtractionService(Database, retrievalService);
+  const refusalService = new ProductiveRefusalService();
+  const sessionContextService = new SessionContextService();
+  const answerService = new AnswerService({ retrievalService, synthesisService, extractionService, refusalService });
+  const passageService = new PassageSearchService({ db: Database, retrievalService, extractionService });
 
   // Create Express app
   const app = express();
@@ -115,10 +126,10 @@ async function main() {
   );
 
   // API Routes
-  app.use('/api/guides', createGuidesRouter({ guideModel: GuideModel, answerService }));
+  app.use('/api/guides', createGuidesRouter({ guideModel: GuideModel, answerService, retrievalService, sessionContextService, passageService }));
   app.use('/api/guides/:guideId/bookmarks', bookmarksRouter);
   app.use('/api/guides/:guideId/notes', notesRouter);
-  app.use('/api/games', gamesRouter);
+  app.use('/api/games', createGamesRouter({ gameModel: GameModel, guideModel: GuideModel, passageService }));
   app.use('/api/health', healthRouter);
   // Rate limit admin routes (100 requests per minute per IP)
   app.use('/api/admin', createRateLimiter({ windowMs: 60_000, max: 100 }), adminRouter);
@@ -166,6 +177,31 @@ async function main() {
     console.log(`[Server] API: http://${config.host}:${config.port}/api`);
     console.log(`[Server] ApiDocs routes: GET /api-docs/spec.json, GET /api-docs/, use /api-docs (serve), GET /api-docs (setup)`);
   });
+
+  // Check that the embedding model still produces the vectors the index
+  // holds. Runs once in the background; the result is exposed as
+  // `embedding_check` on /api/health/stats.
+  runEmbeddingDriftCheck(Database, embeddingService)
+    .then(result => {
+      const line = `[${new Date().toISOString()}] [EmbeddingCheck] ${result.status}: ${result.detail}`;
+      if (result.status === 'drift') console.error(line);
+      else console.log(line);
+    })
+    .catch(err => console.error(`[${new Date().toISOString()}] [EmbeddingCheck] failed:`, err.message));
+
+  // Boot safety-net for the entity seed tables. Catches DBs that were
+  // imported under an older code version (or migration-collapsed via the
+  // documented `DELETE FROM schema_version WHERE version > 5;` re-stamp)
+  // and never had the post-import seeding run. Cheap to check (two COUNT
+  // queries); seeds in-place if needed without re-importing the corpus.
+  try {
+    if (needsSeed(Database.getDb())) {
+      console.log('[Server] Detected populated games but empty game_aliases — running seed...');
+      seedAll(Database.getDb());
+    }
+  } catch (err) {
+    console.warn('[Server] Boot-time entity seed check failed (continuing):', err);
+  }
 
   // Start initialization in background
   console.log('[Server] Starting initialization check...');

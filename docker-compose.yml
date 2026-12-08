@@ -23,6 +23,9 @@ services:
     # (Mac/Windows) it resolves automatically.
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    depends_on:
+      ollama-embed:
+        condition: service_healthy
     environment:
       - NODE_ENV=production
       - PORT=3000
@@ -44,9 +47,21 @@ services:
       # the container can reach it via host-gateway.
       - OLLAMA_HOST=http://host.docker.internal:11434
       - OLLAMA_MODEL=qwen3:latest # set your default here, you can change it in the admin panel
-      # RAG synthesis: model that takes retrieved chunks + question and writes
-      # the answer. Override via SYNTHESIS_MODEL.
-      - SYNTHESIS_MODEL=granite4
+      # RAG synthesis — override via SYNTHESIS_MODEL (default: qwen3 30B instruct Q4_K_M).
+      - SYNTHESIS_MODEL=${SYNTHESIS_MODEL:-qwen3:30b-a3b-instruct-2507-q4_K_M}
+      # Query embedding runs in the ollama-embed container below, not on the
+      # host: it is reachable whatever the host's firewall or VPN does (Mullvad
+      # with local network sharing off blocks container -> host traffic), and
+      # it pins the exact model build the index was embedded with.
+      - EMBEDDING_OLLAMA_HOST=http://ollama-embed:11434
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-nomic-embed-text}
+      # Chunker version — v1 (legacy greedy packer) | v2 (type-aware, emits
+      # content_type/section_heading per chunk). Default v1; set to v2 to
+      # opt newly-indexed guides into the type-aware chunker. Mixed
+      # populations are fine — schema v11 defaults legacy rows to
+      # content_type='prose'. See CHUNKER_DESIGN.md / CHUNK_TEST.md.
+      - CHUNKER_VERSION=${CHUNKER_VERSION:-v1}
+      - ANSWER_RATE_LIMIT=40
     healthcheck:
       test:
         [
@@ -62,7 +77,30 @@ services:
       retries: 3
       start_period: 60s
 
+  # Serves ONLY the embedding model, on the CPU (no GPU is passed in). It turns
+  # each search question into a vector; nothing here generates text. Pinned to
+  # the Ollama version the index was embedded with — a different build of the
+  # same model tag produces different vectors (see EmbeddingDriftCheck).
+  # First-time setup: `docker compose exec ollama-embed ollama pull nomic-embed-text`
+  # then restart gamefaqs-server and confirm embedding_check is "ok" in
+  # /api/health/stats.
+  ollama-embed:
+    image: ollama/ollama:${OLLAMA_EMBED_VERSION:-0.40.16}
+    container_name: gamefaqs-ollama-embed
+    restart: unless-stopped
+    volumes:
+      - gamefaqs-ollama-models:/root/.ollama
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
 volumes:
+  gamefaqs-ollama-models:
+    driver: local
   gamefaqs-data:
     driver: local
   gamefaqs-temp:
