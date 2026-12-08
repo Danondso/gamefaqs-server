@@ -134,6 +134,9 @@ export interface PassageSearchDeps {
 }
 
 const MAX_SCOPE_GAMES = 10;
+// Series abbreviations (the ones the title matcher expands) directly followed
+// by a Roman numeral, as speech-to-text and fans write them: "ffvii", "ffx".
+const GLUED_ROMAN_RE = /\b(ff|re|mgs|gta|kh|dmc|smt|sm|cod)(x{0,2}(?:ix|iv|v?i{1,3}|v|x))\b/gi;
 // A query word is "distinctive" when at most this many of the corpus's 2.6M
 // passages contain it (0.2%). "skooma" is in 102, "balmora" in 879; "sell" is
 // in 68k and "level" in 537k. A passage that lacks every distinctive word of
@@ -199,7 +202,10 @@ export class PassageSearchService {
 
     // "ff7" / "mgs2": split a letters-then-digits token so the abbreviation
     // expander (which needs the numeral as its own token) can see it.
-    const split = trimmed.replace(/(\p{L})(\d)/gu, '$1 $2');
+    const split = trimmed
+      .replace(/(\p{L})(\d)/gu, '$1 $2')
+      // "ffvii", "mgsiv": a series abbreviation glued to a Roman numeral.
+      .replace(GLUED_ROMAN_RE, '$1 $2');
     for (const form of new Set([trimmed, split])) {
       for (const id of this.retrieval.matchGamesForLayer1(form).ids) ids.add(id);
     }

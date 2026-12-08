@@ -104,6 +104,13 @@ describe('PassageSearchService', () => {
       expect(svc.findGames('ff7').map(g => g.id).sort()).toEqual(['ff7', 'ff7-pc']);
     });
 
+    it('expands an abbreviation glued to a Roman numeral ("ffvii", "FFVIII")', () => {
+      expect(svc.findGames('ffvii').map(g => g.id).sort()).toEqual(['ff7', 'ff7-pc']);
+      expect(svc.findGames('FFVIII').map(g => g.id)).toEqual(['ff8']);
+      // An ordinary word that merely ends in numeral-like letters is untouched.
+      expect(svc.findGames('remix')).toEqual([]);
+    });
+
     it('matches a partially typed title', () => {
       expect(svc.findGames('chrono trig').map(g => g.id)).toEqual(['ct']);
     });
