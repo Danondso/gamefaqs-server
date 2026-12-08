@@ -109,10 +109,15 @@ export const openApiSpec = {
         operationId: 'searchPassages',
         summary: 'Search guide passages',
         description:
-          'The main retrieval endpoint. Returns the passages most relevant to a question, in full, most relevant first. ' +
-          'No answer is generated: the caller reads the passages. Pass `game` when the game is known — a title is enough and makes results far more precise. ' +
+          'The main retrieval endpoint. Returns the passages most relevant to a question, most relevant first; no answer is generated. ' +
+          'Each passage has a ~700-character `excerpt` around the query\'s words (show this when space is short) and the full `content`. ' +
+          'Pass `game` when the game is known — a title is enough, in any common form, and it is resolved across platforms and re-release editions. ' +
           'Without `game`, a game named in the query is recognised; failing that, every game is searched and `scope.kind` is `all_games`. ' +
-          'Each passage carries a `guide_id` and character `offset` for `readGuide`. Needs the embedding model to be reachable (503 otherwise). ' +
+          'When the query contains a word that is rare in the corpus (an item, place or character name), only passages containing it are returned, ' +
+          'ordered by how many such words the excerpt holds and how close together they are. A rare word that no guide of the game contains is ' +
+          'reported in `keywords.not_found` and `note` instead of returning unrelated passages; a misheard word is corrected when the guides ' +
+          'contain a word that sounds the same (`keywords.corrected`). Repeats of the same passage (a guide filed under two platforms) are removed. ' +
+          'If the embedding model is unreachable the search still runs on keywords for a single game (503 only when searching all games). ' +
           'Rate limited per IP (`PASSAGES_RATE_LIMIT`, default 120/min).',
         requestBody: {
           required: true,
@@ -149,6 +154,31 @@ export const openApiSpec = {
           },
           '429': { description: 'Rate limit exceeded' },
           '503': { description: 'Embedding service unavailable, or passage search not configured' },
+        },
+      },
+    },
+    '/api/guides/keyword-search': {
+      get: {
+        tags: ['Retrieval'],
+        operationId: 'searchInGame',
+        summary: 'Find a word or words across every guide of a game',
+        description:
+          'Literal keyword search over all guides of one game in a single call (no embedding model involved). ' +
+          'Excerpts where all the words occur close together come first; `match` says whether any place held them all, ' +
+          'and `not_found` lists words no guide of the game contains. Duplicated passages are returned once.',
+        parameters: [
+          { name: 'game', in: 'query', required: true, schema: { type: 'string' }, description: 'Game title or id' },
+          { name: 'q', in: 'query', required: true, schema: { type: 'string' }, description: 'Word or words, e.g. "skooma Balmora"' },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 8, minimum: 1, maximum: 20 } },
+        ],
+        responses: {
+          '200': {
+            description: 'Hits (`hits` is empty and `match` is `none` when no guide contains any of the words)',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/GameSearchResult' } } },
+          },
+          '400': { description: 'q and game are required' },
+          '404': { description: '`game` matched nothing; `suggestions` lists the closest titles' },
+          '503': { description: 'Passage search not configured' },
         },
       },
     },
@@ -644,15 +674,32 @@ export const openApiSpec = {
           game_title: { type: 'string', nullable: true },
           chunk_index: { type: 'integer', description: 'Position of the passage within its guide' },
           offset: { type: 'integer', nullable: true, description: 'Character offset of the passage in the guide, for readGuide. Null if it could not be located.' },
-          content: { type: 'string', description: 'Full passage text. Begins with a "Game: <title>" line added at indexing time.' },
+          content: { type: 'string', description: 'Full passage text (~1,800 characters). Begins with a "Game: <title>" line added at indexing time.' },
+          excerpt: { type: 'string', description: 'The ~700 characters of the passage around the query\'s words' },
+          excerpt_offset: { type: 'integer', nullable: true, description: 'Character offset of the excerpt in the guide, for readGuide' },
+          matched_terms: { type: 'array', items: { type: 'string' }, description: 'Query words that occur in the excerpt' },
           score: { type: 'number', description: 'Fusion score; only meaningful for ordering within one response' },
         },
       },
       PassageSearchResult: {
         type: 'object',
-        required: ['passages', 'scope', 'timing_ms'],
+        required: ['passages', 'scope', 'keywords', 'note', 'timing_ms'],
         properties: {
           passages: { type: 'array', items: { $ref: '#/components/schemas/Passage' } },
+          note: { type: 'string', description: 'One line for a reader: which game was searched, and any word that was missing or corrected. Show it first.' },
+          keywords: {
+            type: 'object',
+            description: 'How the query\'s rare words were handled',
+            properties: {
+              anchors: { type: 'array', items: { type: 'string' }, description: 'Rare words every returned passage was required to contain (at least one of)' },
+              not_found: { type: 'array', items: { type: 'string' }, description: 'Rare words no guide in scope contains' },
+              corrected: {
+                type: 'array',
+                items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } },
+                description: 'Misheard words replaced by a word the guides contain',
+              },
+            },
+          },
           scope: {
             type: 'object',
             description: 'What the search was limited to',
@@ -667,6 +714,30 @@ export const openApiSpec = {
           timing_ms: {
             type: 'object',
             properties: { embed: { type: 'integer' }, retrieve: { type: 'integer' }, total: { type: 'integer' } },
+          },
+        },
+      },
+      GameSearchResult: {
+        type: 'object',
+        required: ['games', 'match', 'not_found', 'total_hits', 'hits'],
+        properties: {
+          games: { type: 'array', items: { $ref: '#/components/schemas/GameMatch' }, description: 'Game entries that were searched' },
+          match: { type: 'string', enum: ['all_terms', 'some_terms', 'none'] },
+          not_found: { type: 'array', items: { type: 'string' }, description: 'Query words no guide of the game contains' },
+          total_hits: { type: 'integer', description: 'Distinct places found (may exceed hits.length)' },
+          hits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['guide_id', 'guide_title', 'offset', 'excerpt', 'matched_terms'],
+              properties: {
+                guide_id: { type: 'string' },
+                guide_title: { type: 'string' },
+                offset: { type: 'integer', nullable: true, description: 'Character offset of the excerpt in the guide, for readGuide' },
+                excerpt: { type: 'string' },
+                matched_terms: { type: 'array', items: { type: 'string' } },
+              },
+            },
           },
         },
       },

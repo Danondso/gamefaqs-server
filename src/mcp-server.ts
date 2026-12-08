@@ -9,6 +9,7 @@ import {
   PassageSearchService,
   GameNotFoundError,
   type GameMatch,
+  type GameSearchResult,
   type GuideSearchResult,
   type PassageSearchResult,
 } from './services/PassageSearchService';
@@ -46,6 +47,7 @@ async function api<T>(path: string): Promise<T> {
     const body = await res.text().catch(() => '');
     const err = new Error(`API ${res.status} ${path}: ${body.slice(0, 200)}`);
     (err as any).status = res.status;
+    try { (err as any).body = JSON.parse(body); } catch {}
     throw err;
   }
   return res.json() as Promise<T>;
@@ -205,6 +207,29 @@ async function dsSearchInGuide(guideId: string, query: string, limit: number): P
   return passageService!.searchInGuide(guideId, query, limit);
 }
 
+async function dsSearchInGame(game: string, query: string, limit: number): Promise<GameSearchResult> {
+  if (useRemote) {
+    try {
+      return await api<GameSearchResult>(
+        `/api/guides/keyword-search?game=${encodeURIComponent(game)}&q=${encodeURIComponent(query)}&limit=${limit}`
+      );
+    } catch (err: any) {
+      if (err.status === 404 && err.body?.code === 'GAME_NOT_FOUND') {
+        throw new UnknownGameError(game, err.body.suggestions ?? []);
+      }
+      throw err;
+    }
+  }
+  try {
+    return passageService!.searchInGame(game, query, limit);
+  } catch (err) {
+    if (err instanceof GameNotFoundError) {
+      throw new UnknownGameError(err.game, passageService!.findGames(err.game.split(/\s+/)[0] ?? '', 5));
+    }
+    throw err;
+  }
+}
+
 async function dsGetStats() {
   if (useRemote) {
     const [guidesPage, gamesPage, guideFilters, gameFilters] = await Promise.all([
@@ -298,6 +323,9 @@ function unknownGameMessage(err: UnknownGameError): string {
 // --- MCP Server Setup (dynamic import for ESM SDK) ---
 
 const READ_DEFAULT_LENGTH = 8000;
+// Six ~700-character excerpts plus their headings fit in the ~6,000
+// characters a small client model reads from a tool result.
+const SEARCH_DEFAULT_TOP_K = 6;
 
 async function main() {
   const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
@@ -312,7 +340,7 @@ async function main() {
   // --- Tool: find_game ---
   server.tool(
     'find_game',
-    'Look up games in the GameFAQs archive by title. Understands partial titles, abbreviations and numerals ("ff7", "final fantasy 7", "chrono trig"). Returns each matching game with its platform and how many guides it has, best match first. The same game is often listed once per platform. Use this to check that the archive covers a game, or to pick the exact title when a search_passages call reports an unknown game.',
+    'Check whether the archive has a game and what it is called there; use it only when another tool says it does not know the game.',
     {
       query: z.string().min(1).describe('Game title or part of one, e.g. "ocarina of time", "mgs2", "diablo 2".'),
       limit: z.number().int().min(1).max(50).default(15).describe('Maximum number of games to return.'),
@@ -329,42 +357,38 @@ async function main() {
   // --- Tool: search_passages ---
   server.tool(
     'search_passages',
-    'Primary tool for answering gameplay questions ("how do I beat X", "where is Y", "what does Z do"). Searches inside the guides and returns the most relevant passages in full, each with its guide title, guide_id and character offset. Read the passages and answer from them; they are raw excerpts from fan-written walkthroughs, so check that a passage really is about what was asked before relying on it. Pass `game` whenever you know which game the question is about: a title is enough ("Chrono Trigger"), and it makes results far more precise. Without `game` the tool tries to recognise a game named in the query and otherwise searches every game. Put the specific thing being asked about in the query (boss, item, place, mechanic names) rather than generic words. If the passages are close but cut off, continue reading with read_guide at the passage offset; if they miss, rephrase with different key terms or raise top_k.',
+    'Use this first for any question about a game: give the question (naming the item, place, character or boss) and the game\'s title, and it returns the guide excerpts that answer it, best first.',
     {
-      query: z.string().min(1).max(1000).describe('What to look for, as a question or key terms, e.g. "Psycho Mantis controller port" or "how to open the secret cow level".'),
-      game: z.string().optional().describe('Game to search within: a title ("Super Metroid", "final fantasy 7") or a game_id from find_game. Strongly recommended.'),
-      top_k: z.number().int().min(1).max(20).default(10).describe('Number of passages to return. Each is roughly 400 tokens.'),
+      query: z.string().min(1).max(1000).describe('The question or key words, including the specific name asked about, e.g. "who sells skooma in Balmora" or "Psycho Mantis controller port".'),
+      game: z.string().optional().describe('The game\'s title as the user said it, e.g. "Morrowind" or "final fantasy 7". Always pass it when known.'),
+      top_k: z.number().int().min(1).max(20).default(SEARCH_DEFAULT_TOP_K).describe('How many excerpts to return (each about 700 characters).'),
     },
     async ({ query, game, top_k }) => {
       try {
         const result = await dsSearchPassages(query, game, top_k);
-        const scopeLine = result.scope.kind === 'game'
-          ? `Searched within: ${result.scope.games.map(gameLabel).join('; ')}` +
-            (result.scope.source === 'query' ? ' (game recognised from the query — pass `game` to override)' : '')
-          : 'Searched across ALL games (no game recognised in the query). Pass `game` for precise results.';
-
+        // The first line is what a client with little room is sure to read:
+        // which game was searched, and whether a key word was missing or
+        // corrected.
         if (result.passages.length === 0) {
-          return text(
-            `${scopeLine}\nNo passages found. Try different key terms` +
-              (result.scope.kind === 'game' ? ', or list_guides for this game and use search_in_guide on a walkthrough.' : ', or name the game.')
-          );
-        }
-
-        const blocks = result.passages.map((p, i) => {
-          const where = p.offset !== null ? `offset: ${p.offset}` : `passage #${p.chunk_index} (offset unknown)`;
-          const gameNote = result.scope.kind === 'game' && result.scope.games.length === 1
+          const hint = result.keywords.not_found.length > 0
             ? ''
-            : ` | game: ${p.game_title ?? 'unknown'}`;
-          return `=== [${i + 1}] ${p.guide_title}${gameNote} | guide_id: ${p.guide_id} | ${where} ===\n${p.content.replace(/^Game: [^\n]*\n\n/, '').replace(/\r/g, '')}`;
+            : result.scope.kind === 'game'
+              ? ' Try different key words, or search_in_guide with the game and one distinctive word.'
+              : ' Name the game.';
+          return text(`${result.note}${hint}`);
+        }
+        // Within one game (and its editions) the first line already names it.
+        const singleGame = result.scope.kind === 'game';
+        const blocks = result.passages.map((p, i) => {
+          const offset = p.excerpt_offset ?? p.offset;
+          const where = offset !== null ? `offset: ${offset}` : 'offset unknown';
+          const gameNote = singleGame ? '' : ` | game: ${p.game_title ?? 'unknown'}`;
+          return `[${i + 1}] ${p.guide_title}${gameNote} | guide_id: ${p.guide_id} | ${where}\n${p.excerpt}`;
         });
-        return text(`${scopeLine}\n${result.passages.length} passages, most relevant first.\n\n${blocks.join('\n\n')}`);
+        return text(`${result.note}\n\n${blocks.join('\n\n')}`);
       } catch (err: any) {
         if (err instanceof UnknownGameError) return text(unknownGameMessage(err), true);
-        return text(
-          `search_passages failed: ${err?.message ?? 'unknown error'}\n` +
-            'The embedding service may be unavailable. list_guides, search_in_guide and read_guide do not depend on it and still work.',
-          true
-        );
+        return text(`search_passages failed: ${err?.message ?? 'unknown error'}. Try search_in_guide with the game and a key word; it does not need the embedding service.`, true);
       }
     }
   );
@@ -372,7 +396,7 @@ async function main() {
   // --- Tool: list_guides ---
   server.tool(
     'list_guides',
-    'List the guides the archive holds for one game, with author, tags and length. Use it to pick a specific guide (a full walkthrough, a boss FAQ, an item list) to search with search_in_guide or read with read_guide.',
+    'List the guides the archive has for one game, longest first, when you need to pick a specific guide to read.',
     {
       game: z.string().min(1).describe('Game title ("Chrono Trigger") or a game_id from find_game.'),
     },
@@ -400,19 +424,42 @@ async function main() {
   // --- Tool: search_in_guide ---
   server.tool(
     'search_in_guide',
-    'Find where a phrase or set of terms occurs inside one guide. Returns short excerpts, each with a character offset to pass to read_guide. Matching is literal text, tried as an exact phrase first, then as all terms close together, then as any term — so use the words the guide itself would use ("Buster Sword", "Chapter 5-3"), not a question.',
+    'Find the exact places a word or phrase appears: across every guide of a game (give game), or inside one guide (give guide_id).',
     {
-      guide_id: z.string().describe('guide_id from search_passages or list_guides.'),
-      query: z.string().min(1).max(200).describe('Phrase or terms to find, e.g. "Holy Glasses" or "krauser knife".'),
-      limit: z.number().int().min(1).max(20).default(8).describe('Maximum number of excerpts.'),
+      query: z.string().min(1).max(200).describe('Word or words to find, as the guide would write them, e.g. "skooma" or "skooma Balmora".'),
+      game: z.string().optional().describe('Game title: searches all of that game\'s guides at once. Use this unless you already have a guide_id.'),
+      guide_id: z.string().optional().describe('guide_id from an earlier result: searches only that guide.'),
+      limit: z.number().int().min(1).max(20).default(SEARCH_DEFAULT_TOP_K).describe('Maximum number of excerpts.'),
     },
-    async ({ guide_id, query, limit }) => {
+    async ({ guide_id, game, query, limit }) => {
+      if (!guide_id && !game) {
+        return text('Give either game (to search all of a game\'s guides) or guide_id (to search one guide).', true);
+      }
+      if (!guide_id) {
+        try {
+          const result = await dsSearchInGame(game!, query, limit);
+          const title = result.games[0]?.title ?? game!;
+          const missing = result.not_found.length > 0
+            ? ` No guide for ${title} mentions ${result.not_found.map(w => `"${w}"`).join(', ')}.`
+            : '';
+          if (result.hits.length === 0) {
+            return text(`No guide for ${title} contains "${query}".${result.not_found.length > 0 && result.not_found.length < query.split(/\s+/).length ? missing : ''} Try another spelling or a different word.`);
+          }
+          const how = result.match === 'all_terms' ? 'with all the words together' : 'best matches first (no place has all the words together)';
+          const more = result.total_hits > result.hits.length ? `, showing ${result.hits.length} of ${result.total_hits >= limit * 6 ? 'many' : result.total_hits}` : '';
+          const blocks = result.hits.map((h, i) => `[${i + 1}] ${h.guide_title} | guide_id: ${h.guide_id} | ${h.offset !== null ? `offset: ${h.offset}` : 'offset unknown'}\n${h.excerpt}`);
+          return text(`Searched every guide for ${title}: ${how}${more}.${missing}\n\n${blocks.join('\n\n')}`);
+        } catch (err: any) {
+          if (err instanceof UnknownGameError) return text(unknownGameMessage(err), true);
+          throw err;
+        }
+      }
       const result = await dsSearchInGuide(guide_id, query, limit);
       if (!result) {
-        return text(`No guide has guide_id "${guide_id}". Take a guide_id from search_passages or list_guides.`, true);
+        return text(`No guide has guide_id "${guide_id}". Take a guide_id from search_passages or list_guides, or pass game instead.`, true);
       }
       if (result.hits.length === 0) {
-        return text(`"${query}" does not occur in ${result.guide_title}. Try a shorter phrase or a single distinctive word.`);
+        return text(`"${query}" does not occur in ${result.guide_title}. Try a single distinctive word, or pass game to search all of the game's guides.`);
       }
       const how = result.match === 'phrase'
         ? 'exact phrase'
@@ -430,7 +477,7 @@ async function main() {
   // --- Tool: read_guide ---
   server.tool(
     'read_guide',
-    'Read a guide\'s text starting at a character offset. Use the offset from a search_passages or search_in_guide result to read on from that point (subtract a few hundred to see what came just before), or offset 0 to read from the top, where most guides keep a table of contents. Guides are long — tens of thousands of characters, occasionally millions — so find the right place with a search tool rather than paging through.',
+    'Read more of one guide starting at an offset from an earlier result, when an excerpt stops before the answer.',
     {
       guide_id: z.string().describe('guide_id from search_passages or list_guides.'),
       offset: z.number().int().min(0).default(0).describe('Character offset to start reading from.'),
@@ -458,7 +505,7 @@ async function main() {
   // --- Tool: browse_guides ---
   server.tool(
     'browse_guides',
-    'Enumerate guides by platform or tag, paginated. Only for requests like "what walkthroughs exist for the Game Boy Advance"; for a question about a game use search_passages, and for one game\'s guides use list_guides.',
+    'List guides by platform or tag; not for answering questions about a game.',
     {
       platform: z.string().optional().describe('Platform name exactly as listed by get_archive_stats (e.g. "PlayStation 2").'),
       tags: z.array(z.string()).optional().describe('Tags as listed by get_archive_stats (e.g. ["walkthrough"]).'),
@@ -484,7 +531,7 @@ async function main() {
   // --- Tool: get_archive_stats ---
   server.tool(
     'get_archive_stats',
-    'Size of the archive (guide and game counts) and the platform and tag values that browse_guides accepts.',
+    'Report how many guides and games the archive holds and which platforms and tags exist.',
     {},
     async () => {
       const stats = await dsGetStats();

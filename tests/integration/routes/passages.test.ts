@@ -138,6 +138,42 @@ describe('passage search routes', () => {
     });
   });
 
+  describe('GET /api/guides/keyword-search', () => {
+    it('searches a game by keyword and is not captured by /:id', async () => {
+      let seen: unknown[] = [];
+      const app = appWith({
+        searchInGame: (...args) => {
+          seen = args;
+          return {
+            games: [{ id: 'game-1', title: 'Diablo II', platform: 'PC', guide_count: 3 }],
+            match: 'all_terms',
+            not_found: [],
+            total_hits: 1,
+            hits: [{ guide_id: 'guide-1', guide_title: 'Diablo II — Sashanan', offset: 42, excerpt: "Wirt's Leg", matched_terms: ['wirt'] }],
+          };
+        },
+      });
+      const res = await request(app).get('/api/guides/keyword-search').query({ game: 'diablo 2', q: 'wirt leg', limit: 4 });
+      expect(res.status).toBe(200);
+      expect(seen).toEqual(['diablo 2', 'wirt leg', 4]);
+      expect(res.body.hits[0].offset).toBe(42);
+    });
+
+    it('requires both q and game, and reports an unknown game with suggestions', async () => {
+      const app = appWith({
+        searchInGame: () => {
+          throw new GameNotFoundError('Diabloo');
+        },
+        findGames: () => [{ id: 'game-1', title: 'Diablo II', platform: 'PC', guide_count: 3 }],
+      });
+      expect((await request(app).get('/api/guides/keyword-search').query({ game: 'x' })).status).toBe(400);
+      expect((await request(app).get('/api/guides/keyword-search').query({ q: 'x' })).status).toBe(400);
+      const res = await request(app).get('/api/guides/keyword-search').query({ game: 'Diabloo', q: 'x' });
+      expect(res.status).toBe(404);
+      expect(res.body.suggestions[0].title).toBe('Diablo II');
+    });
+  });
+
   describe('GET /api/guides/:id/read', () => {
     const content = 'line one\nline two is longer\nline three\n';
     function appWithGuide() {
@@ -184,6 +220,7 @@ describe('passage search routes', () => {
       expect(paths['/api/guides/{id}/search'].get.operationId).toBe('searchInGuide');
       expect(paths['/api/guides/{id}/read'].get.operationId).toBe('readGuide');
       expect(paths['/api/games/find'].get.operationId).toBe('findGames');
+      expect(paths['/api/guides/keyword-search'].get.operationId).toBe('searchInGame');
       const schemas = openApiSpec.components.schemas as Record<string, unknown>;
       const refs = JSON.stringify(openApiSpec).match(/#\/components\/schemas\/(\w+)/g) ?? [];
       for (const ref of refs) expect(schemas[ref.split('/').pop()!], ref).toBeDefined();

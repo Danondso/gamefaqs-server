@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-07T01:29:54.552Z",
+  "generated_at": "2026-12-08T03:05:45.302Z",
   "question_set": "all",
   "corpus": {
     "guides": 50545,
@@ -33,12 +33,12 @@
     {
       "question": "How do I get to the secret cow level in Diablo 2?",
       "set": "dev",
-      "rank": 3
+      "rank": 4
     },
     {
       "question": "Who's the first enemy I fight in Final Fantasy X?",
       "set": "dev",
-      "rank": 3
+      "rank": 13
     },
     {
       "question": "What weapon does Cloud start with?",
@@ -78,7 +78,7 @@
     {
       "question": "What's the missingno glitch in Pokemon Red?",
       "set": "dev",
-      "rank": 6
+      "rank": 5
     },
     {
       "question": "What are the cheats for the weapon sets in GTA San Andreas?",
@@ -88,7 +88,7 @@
     {
       "question": "How do I beat Psycho Mantis in Metal Gear Solid?",
       "set": "holdout",
-      "rank": 1
+      "rank": 5
     },
     {
       "question": "How do I get the Screw Attack in Super Metroid?",
@@ -123,12 +123,12 @@
     {
       "question": "How do I wake the Wind Fish in Link's Awakening?",
       "set": "holdout",
-      "rank": 1
+      "rank": 4
     },
     {
       "question": "What order should I fight the Robot Masters in Mega Man 2?",
       "set": "holdout",
-      "rank": 1
+      "rank": 2
     }
   ]
 }

@@ -280,6 +280,43 @@ export function createGuidesRouter(deps: GuidesRouterDeps): Router {
     }
   });
 
+  // GET /api/guides/keyword-search?game=...&q=...&limit=8 — literal keyword
+  // search across EVERY guide of a game (no embedding model involved).
+  // Excerpts where all the words sit close together come first.
+  router.get('/keyword-search', (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { game, q } = req.query;
+      if (typeof q !== 'string' || q.trim().length === 0) {
+        res.status(400).json({ error: 'Search query is required' });
+        return;
+      }
+      if (typeof game !== 'string' || game.trim().length === 0) {
+        res.status(400).json({ error: 'game is required (a title or game id)' });
+        return;
+      }
+      if (!passageService) {
+        res.status(503).json({ error: 'Passage search not configured' });
+        return;
+      }
+      const limit = Math.min(20, Math.max(1, parseInt(req.query.limit as string) || 8));
+      try {
+        res.json(passageService.searchInGame(game, q, limit));
+      } catch (err: any) {
+        if (err instanceof GameNotFoundError) {
+          res.status(404).json({
+            error: err.message,
+            code: err.code,
+            suggestions: passageService.findGames(err.game.split(/\s+/)[0] ?? '', 5),
+          });
+          return;
+        }
+        next(err);
+      }
+    } catch (error) {
+      next(error);
+    }
+  });
+
   // GET /api/guides/:id/search?q=...&limit=8 — find where a phrase or set of
   // terms occurs inside one guide. Returns excerpts with character offsets
   // usable as the start of a content read.

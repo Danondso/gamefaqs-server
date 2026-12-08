@@ -1,6 +1,7 @@
 // Passage benchmark — hits POST /api/guides/passages (the endpoint the MCP
 // server's search_passages tool uses) and scores whether a returned passage
-// CONTAINS the answer, at rank ≤ 8 and rank ≤ 20.
+// CONTAINS the answer, at rank ≤ 8 and rank ≤ 20. "Contains" is judged on the
+// excerpt each passage is trimmed to, since that is what a client model reads.
 //
 // This is the metric to tune retrieval against. The older recall benches score
 // "a citation came from the right game", which a game-scoped search satisfies
@@ -53,7 +54,7 @@ interface PassageBaseline {
 }
 
 interface ApiPassagesResponse {
-  passages: Array<{ guide_title: string; game_title: string | null; content: string }>;
+  passages: Array<{ guide_title: string; game_title: string | null; content: string; excerpt: string }>;
   scope: { kind: 'game' | 'all_games'; games?: Array<{ title: string }> };
   timing_ms: { embed: number; retrieve: number; total: number };
 }
@@ -110,7 +111,9 @@ describe.skipIf(process.env.RAG_BENCH !== '1')('Passage answer benchmark', () =>
   it.each(QUESTIONS.map(q => [q.question, q] as const))('%s', async (_label, q) => {
     const response = await searchPassages(q.question);
     const pattern = ANSWER_PATTERNS[q.question];
-    const index = response.passages.findIndex(p => pattern.test(p.content));
+    // Scored on the ~700-character excerpt, which is what a client with a
+    // small context reads, not on the full passage it was cut from.
+    const index = response.passages.findIndex(p => pattern.test(p.excerpt));
     results.push({
       question: q.question,
       set: q.set,

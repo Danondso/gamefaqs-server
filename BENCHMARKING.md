@@ -49,6 +49,14 @@ Three things were wrong, in order of effect:
    Tuned on dev only: `RAG_GAME_VEC_RRF_K=10`, `RAG_GAME_VEC_LIMIT=14`.
    Holdout moved 8 → 9 of 9 with it.
 
+**Excerpt scoring (2026-12-07).** The bench now judges the ~760-character
+excerpt each passage is trimmed to (what a small client model reads), not the
+full ~1,800-character passage. Same server, same day: 24/24 on full passages,
+23/24 in the top 8 on excerpts (24/24 in the top 20). The one loss is trimming,
+not ranking: for "Who's the first enemy I fight in Final Fantasy X?" the answer
+sits in the top-3 passage but outside the window chosen around the query's
+words.
+
 This set is now saturated: it cannot show further gains, and with 24 questions
 one question is four points. The next retrieval work should start by adding
 harder questions (see "Adding new questions"). Measured and NOT worth doing on

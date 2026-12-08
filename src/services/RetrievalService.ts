@@ -27,6 +27,7 @@ import { performance } from 'perf_hooks';
 import { config } from '../config';
 import type { IDatabase } from '../interfaces/IDatabase';
 import type { EmbeddingService } from './EmbeddingService';
+import { GameTextIndex } from './GameTextIndex';
 
 export interface Citation {
   guide_id: string;
@@ -257,6 +258,7 @@ export class RetrievalService {
   private readonly ftsSearch: FtsSearchFn;
   private readonly titleSearch: TitleSearchFn;
   private readonly gameMatch: GameMatchFn;
+  private readonly gameText: GameTextIndex;
 
   constructor(opts: RetrievalServiceOpts) {
     this.db = opts.db;
@@ -276,10 +278,20 @@ export class RetrievalService {
     this.ftsSearch = opts.ftsSearch ?? this.defaultFtsSearch.bind(this);
     this.titleSearch = opts.titleSearch ?? this.defaultTitleSearch.bind(this);
     this.gameMatch = opts.gameMatch ?? this.defaultGameMatch.bind(this);
+    this.gameText = new GameTextIndex(this.db);
   }
 
   getDb(): IDatabase {
     return this.db;
+  }
+
+  /** Shared in-memory text of a game's passages (keyword search within a game). */
+  getGameTextIndex(): GameTextIndex {
+    return this.gameText;
+  }
+
+  getEmbeddingService(): EmbeddingService {
+    return this.embeddings;
   }
 
   /**
@@ -554,9 +566,11 @@ export class RetrievalService {
         ...suppDropped,
       ];
       if (scopedTokens.length > 0) {
-        const scopedQuery = tokensToFtsQuery(scopedTokens);
         try {
-          const scopedHits = this.gameScopedFtsSearch(scopedQuery, effectiveFtsLimit, gameIdList);
+          // In-memory BM25 over the game's own passages. (The FTS5 form of
+          // this query joined the term's whole posting list back to guides
+          // and took 12-14s for a common word such as "fast".)
+          const scopedHits = this.gameText.bm25(gameIdList, scopedTokens, effectiveFtsLimit);
           const existingIds = new Set(ftsHits.map(h => h.chunk_id));
           for (const h of scopedHits) {
             if (!existingIds.has(h.chunk_id)) {
@@ -847,27 +861,6 @@ export class RetrievalService {
     return this.db.query<FtsHit>(
       `SELECT chunk_id, rank FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY rank LIMIT ?`,
       [query, limit]
-    );
-  }
-
-  // Game-scoped BM25: runs chunks_fts MATCH restricted to a single game_id.
-  // Used for the supplementary dropped-token pass — when a globally-common
-  // token (e.g. "level", df=536k) was filtered out of the main BM25 query,
-  // running it scoped to the matched game's chunks is cheap enough and
-  // surfaces answer-specific passages (e.g. "level 99" in Diablo II) that
-  // the global query misses.
-  private gameScopedFtsSearch(query: string, limit: number, gameIds: string[]): FtsHit[] {
-    const placeholders = gameIds.map(() => '?').join(',');
-    return this.db.query<FtsHit>(
-      `SELECT cf.chunk_id, cf.rank
-       FROM chunks_fts cf
-       JOIN chunks c ON c.id = cf.chunk_id
-       JOIN guides g ON g.id = c.guide_id
-       WHERE chunks_fts MATCH ?
-         AND g.game_id IN (${placeholders})
-       ORDER BY cf.rank
-       LIMIT ?`,
-      [query, ...gameIds, limit]
     );
   }
 
