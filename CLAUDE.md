@@ -89,7 +89,7 @@ DB_PATH=/data/db/gamefaqs.db # SQLite database path (ignored by MCP server in re
 ADMIN_TOKEN=                 # Optional admin authentication (gates /api/admin/* only)
 OLLAMA_HOST=http://localhost:11434  # Optional AI integration
 EMBEDDING_OLLAMA_HOST=       # Optional — separate Ollama host for embeds (default: OLLAMA_HOST)
-EMBEDDING_MODEL=nomic-embed-text-cpu:latest  # Embed model. Defaults to `nomic-embed-text` in code; docker-compose pins the CPU-flagged tag (num_gpu=0) so it doesn't fight the synthesis model for VRAM. Same blob / 768 dim as the GPU tag, so switching between them does NOT invalidate the ANN index.
+EMBEDDING_MODEL=nomic-embed-text  # Embed model (768 dim). docker-compose runs it in its own CPU-only `ollama-embed` container (`EMBEDDING_OLLAMA_HOST=http://ollama-embed:11434`), pinned to the Ollama version the index was embedded with, so query embedding does not depend on the host's Ollama, firewall or VPN. A different build of the same tag DOES invalidate the index — `embedding_check` in `/api/health/stats` reports it.
 EMBEDDING_DIM=768            # Must match the embedding model. Changing this DOES invalidate the ANN index.
 SYNTHESIS_MODEL=qwen3:30b-a3b-instruct-2507-q4_K_M  # RAG synthesis model
 GAMEFAQS_API_URL=            # Optional — when set, MCP server proxies to this REST API instead of opening local DB
