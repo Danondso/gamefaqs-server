@@ -280,3 +280,42 @@ export function hasStandaloneMention(text: string, stem: string, queryStems: str
   }
   return false;
 }
+
+// Player slang that these (mostly 1998-2010) guides write differently. The
+// question's word is kept; the guides' words are added alongside it.
+const SLANG: Record<string, string[]> = {
+  xp: ['experience', 'exp'],
+  exp: ['experience'],
+  grind: ['best', 'place', 'level', 'up', 'training'],
+  grinding: ['best', 'place', 'level', 'up', 'training'],
+  farm: ['earn', 'fast', 'best', 'place'],
+  farming: ['earn', 'fast', 'best', 'place'],
+  lvl: ['level'],
+  leveling: ['level', 'up'],
+  levelling: ['level', 'up'],
+  op: ['best', 'strongest'],
+  buff: ['boost', 'increase'],
+  nerf: ['weaker'],
+  respec: ['reset', 'stats'],
+  loot: ['items', 'treasure'],
+};
+
+/**
+ * Add the words guides use for the slang a question uses ("grinding for xp" →
+ * "grinding for xp best place level up training experience exp"). Returns the query
+ * unchanged when it contains none. Words already present are not repeated.
+ */
+export function expandSlang(query: string): string {
+  const words = query.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const have = new Set(words);
+  const extra: string[] = [];
+  for (const w of words) {
+    for (const add of SLANG[w] ?? []) {
+      if (!have.has(add)) {
+        have.add(add);
+        extra.push(add);
+      }
+    }
+  }
+  return extra.length > 0 ? `${query} ${extra.join(' ')}` : query;
+}

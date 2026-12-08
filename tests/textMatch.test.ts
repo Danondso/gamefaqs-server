@@ -4,6 +4,7 @@ import {
   closestPairDistance,
   dedupeKey,
   editDistance,
+  expandSlang,
   gameplayScore,
   hasStandaloneMention,
   isDuplicateExcerpt,
@@ -155,5 +156,16 @@ describe('closestPairDistance', () => {
     const terms = [term('skooma'), term('balmora')];
     expect(closestPairDistance('skooma far away '.repeat(3) + 'then skooma in balmora', terms)).toBe(10);
     expect(closestPairDistance('only skooma skooma here', terms)).toBeNull();
+  });
+});
+
+describe('expandSlang', () => {
+  it('adds the words guides use, keeps the question, and repeats nothing', () => {
+    expect(expandSlang('grinding for xp')).toBe('grinding for xp best place level up training experience exp');
+    expect(expandSlang('best place to level up xp')).toBe('best place to level up xp experience exp');
+  });
+
+  it('leaves a query without slang untouched', () => {
+    expect(expandSlang('How do I beat Lavos?')).toBe('How do I beat Lavos?');
   });
 });

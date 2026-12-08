@@ -26,6 +26,7 @@ import {
   closestPairDistance,
   dedupeKey,
   editDistance,
+  expandSlang,
   gameplayScore,
   hasStandaloneMention,
   isDuplicateExcerpt,
@@ -282,13 +283,16 @@ export class PassageSearchService {
 
   async searchPassages(opts: { query: string; game?: string; topK: number }): Promise<PassageSearchResult> {
     const startedAt = performance.now();
-    const query = opts.query.trim();
+    // Game recognition uses the words as asked; searching uses them plus the
+    // words guides write for any slang among them.
+    const asked = opts.query.trim();
+    const query = expandSlang(asked);
     let scope: PassageScope;
 
     if (opts.game && opts.game.trim()) {
       scope = { kind: 'game', source: 'caller', games: this.resolveGame(opts.game) };
     } else {
-      const extraction = this.extraction.extract(query);
+      const extraction = this.extraction.extract(asked);
       const ids = extraction.status === 'confident'
         ? [extraction.gameId]
         : extraction.status === 'ambiguous'
